@@ -9,7 +9,10 @@ const phases = [
   ['reviewer', '质量审查'],
 ] as const;
 export function deriveStages(events: RunEvent[]) {
-  return phases.map(([node, label]) => {
+  const greeting = events.some(
+    (event) => event.type === 'run.completed' && event.payload.intent === 'greeting',
+  );
+  return (greeting ? phases.slice(0, 1) : phases).map(([node, label]) => {
     let relevant = events;
     let completed = false;
     if (node === 'analyse') {

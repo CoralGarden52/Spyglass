@@ -5,6 +5,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.agent.skills.models import Selection
+from app.domain.research_brief import ResearchBrief
 
 
 class RunView(BaseModel):
@@ -20,6 +21,7 @@ class RunView(BaseModel):
     usage_json: dict[str, Any] | None
     report_id: UUID | None = None
     selection: Selection = Field(default_factory=Selection)
+    research_brief: ResearchBrief | None = None
 
 
 class RunResponse(BaseModel):
@@ -34,6 +36,14 @@ class RunCreated(RunResponse):
 class RunList(BaseModel):
     schema_version: Literal[1] = 1
     data: list[RunView]
+
+
+class ResumeStatus(BaseModel):
+    schema_version: Literal[1] = 1
+    run_id: UUID
+    available: bool
+    pending_nodes: list[str] = Field(default_factory=list)
+    checkpoint_at: datetime | None = None
 
 
 class RunEventView(BaseModel):

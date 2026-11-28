@@ -3,7 +3,7 @@
 ## 已实现功能
 
 - 公开 Run 创建/查询/历史/SSE/取消接口，与真实有界 LocalRunExecutor 和 LangGraph 联通；幂等重放、同 Thread 活动互斥、Tenant 归属、CSRF 和错误协议实际生效。
-- 0006 迁移持久化事件、节点步骤、工具调用。Run 行锁分配 seq，终态、最终消息与 terminal 事件同事务；订阅撤销登录后停止，断流不取消运行，重连按 Run 游标去重。当前 Graph 无人工中断，resume 明确 409，界面没有伪恢复功能。
+- 0006 迁移持久化事件、节点步骤、工具调用。Run 行锁分配 seq，终态、最终消息与 terminal 事件同事务；订阅撤销登录后停止，断流不取消运行，重连按 Run 游标去重。2026-11-27 接通手动断点续跑：存在有效断点的失败、取消或运行中断任务可在原 Run 上恢复；会话页和运行详情页提供入口。人工审批 interrupt 尚未实现。
 - 工作台提交真实 Project/Thread/Run，双栏会话展示消息、真实阶段/事件、结构化报告和来源；刷新恢复。取消需确认，失败保留状态及错误；未配置或容量满在创建前拒绝，重启遗留运行明确失败。
 - 通用检索和报告提示词，不绑定产品、厂商、域名；工作台模板使用待替换占位符，未替换前明确禁用提交。搜索逐产品覆盖产品/价格/评价，最多一次低相关/空结果改写，不因供应商错误无限重复收费请求。六场景任意动态产品名覆盖有单元测试。
 - LLM 使用 summary 内容；前端显示 title、snippet、完整 URL、UTC date、site_name/site_icon（失败/缺失有默认图标）、rerank_score、authority 和自定义来源指数。原始摘要保留；模型上下文按产品/类别轮转并标记超长前缀截取。
@@ -71,7 +71,16 @@
 
 - 真实联网报告质量尚未通过；v5 对定价格式及跨产品引用的改善仍需下一轮有针对性的联网验证。
 - PDF、编辑/版本冲突、完整竞品档案/竞争情报/报告/Trace 中心、真实时间序列图和上传待 Slice 5–6；界面明确禁用，不宣布 v0.1 完成。
-- 无人工审批/恢复节点，无跨进程可靠恢复/队列/Worker，SSE 为单进程数据库轮询。暂未拆分 >500 kB 前端主包。
+- 无人工审批节点，无自动跨进程调度/队列/Worker；支持服务重启后基于持久化 checkpoint 手动续跑，SSE 为单进程数据库轮询。暂未拆分 >500 kB 前端主包。
+
+## 2026-11-27 手动断点续跑验收
+
+- 失败、取消及服务重启遗留任务通过 GET/POST `/runs/{id}/resume` 查询和恢复，继续原 Run；无断点、已完成、普通质检终态及已归档项目不能提交恢复。旧 Thread 键下的 checkpoint 连同 pending writes 兼容迁入 Run 键，读取接口不迁移数据。
+- 已完成节点及成功并行分支不重复执行；同一合成节点内已保存分析按审查轮次复用。报告追加版本，Reviewer 读取 Writer 在 checkpoint 中交接的确切版本，最终助手消息仅更新一条。历史刷新和 SSE 合并去重，保留刷新期间到达的新事件。
+- `uv run pytest apps/api/tests/integration/test_run_resume.py -q`：**15 passed**。覆盖旧/新断点、重启、后继 Run 隔离、并行分支、合成节点、Writer/Reviewer 中断、重复与并发请求、再次取消、租户/CSRF/幂等校验、缺失断点、归档和 Graph 完成后的业务收尾。
+- `uv run pytest apps/api/tests/integration/test_run_api.py apps/api/tests/integration/test_research_runtime.py apps/api/tests/integration/test_runtime_review_regressions.py apps/api/tests/integration/test_event_store.py apps/api/tests/integration/test_search_budget.py -q`：**33 passed**。
+- `npm test`：**25 passed**；`npm run test:e2e -- tests/e2e/run-resume.spec.ts tests/e2e/slice4-session.spec.ts`：**4 passed**。浏览器插件未提供，使用项目现有 Playwright 隔离数据库流程；验证会话和运行详情续跑、刷新、单条最终消息、采集不重复、桌面/手机无横向溢出、无页面异常与控制台错误。截图等待有限动效完成后采集，并再次通过两个续跑浏览器用例。
+- Ruff、Mypy、TypeScript、ESLint、OpenAPI 类型生成、前后端镜像构建通过；本地 API 8001 与网页 8080 已更新，readiness 均为 200。测试使用临时数据库与受控 Provider，不向业务库写入测试数据，也未启动自动恢复队列。
 
 ## 下一切片建议
 

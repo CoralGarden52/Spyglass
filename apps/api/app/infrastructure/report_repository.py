@@ -6,6 +6,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.agent.runtime.contracts import ReportDraft, ReviewResult
 from app.application.auth import TenantContext
 from app.domain.errors import DomainError
+from app.domain.report_document import ReportDocument
+from app.domain.report_presentation import build_comparisons, reference_ids
 from app.domain.report_schemas import (
     ArtifactView,
     AuditView,
@@ -13,6 +15,7 @@ from app.domain.report_schemas import (
     EvidenceResponse,
     ReportList,
     ReportRead,
+    ReportReference,
     ReportResponse,
     ReportSummary,
 )
@@ -23,9 +26,11 @@ from app.infrastructure.database.knowledge import (
     QualityReview,
     Report,
     ReportVersion,
+    ResearchPlanRecord,
     RuntimeCall,
     Source,
 )
+from app.infrastructure.database.research import Run
 
 
 class ReportRepository:
@@ -41,21 +46,39 @@ class ReportRepository:
         )
         return ReportList(data=[ReportSummary.model_validate(r) for r in rows])
 
-    async def report(self, report_id: UUID) -> ReportResponse:
+    async def report(self, report_id: UUID, selected_version: int | None = None) -> ReportResponse:
         row = await self.db.scalar(
             select(Report).where(Report.id == report_id, Report.tenant_id == self.tenant_id)
         )
         if row is None:
             raise DomainError(404, "not_found", "报告不存在或无权访问")
+        run = await self.db.scalar(
+            select(Run).where(
+                Run.id == row.run_id,
+                Run.tenant_id == self.tenant_id,
+            )
+        )
+        if run is None:
+            raise DomainError(404, "not_found", "运行不存在或无权访问")
         version = await self.db.scalar(
             select(ReportVersion).where(
                 ReportVersion.report_id == row.id,
-                ReportVersion.version == row.current_version,
+                ReportVersion.version == (selected_version or row.current_version),
                 ReportVersion.tenant_id == self.tenant_id,
             )
         )
         if version is None:
-            raise DomainError(409, "report_version_missing", "报告当前版本不可读取")
+            raise DomainError(404, "report_version_missing", "报告版本不存在")
+        versions = list(
+            await self.db.scalars(
+                select(ReportVersion.version)
+                .where(
+                    ReportVersion.report_id == row.id,
+                    ReportVersion.tenant_id == self.tenant_id,
+                )
+                .order_by(ReportVersion.version.desc())
+            )
+        )
         reviews = await self.db.scalars(
             select(QualityReview)
             .where(QualityReview.run_id == row.run_id, QualityReview.tenant_id == self.tenant_id)
@@ -73,10 +96,53 @@ class ReportRepository:
             .where(RuntimeCall.run_id == row.run_id, RuntimeCall.tenant_id == self.tenant_id)
             .order_by(RuntimeCall.started_at)
         )
+        content = ReportDraft.model_validate(version.content_json)
+        document = (
+            ReportDocument.model_validate(version.document_json)
+            if version.document_json is not None
+            else None
+        )
+        plan = await self.db.scalar(
+            select(ResearchPlanRecord).where(
+                ResearchPlanRecord.run_id == row.run_id,
+                ResearchPlanRecord.tenant_id == self.tenant_id,
+            )
+        )
+        competitors = plan.payload["competitor_names"] if plan else []
+        comparisons = build_comparisons(content, competitors)
+        ids = reference_ids(content, comparisons, document)
+        sources = {
+            evidence.id: source
+            for evidence, source in await self.db.execute(
+                select(Evidence, Source)
+                .join(Source, Source.id == Evidence.source_id)
+                .where(
+                    Evidence.id.in_(ids),
+                    Evidence.run_id == row.run_id,
+                    Evidence.tenant_id == self.tenant_id,
+                    Source.tenant_id == self.tenant_id,
+                )
+            )
+        }
+        references = [
+            ReportReference(
+                number=number,
+                evidence_id=ref,
+                title=sources[ref].title,
+                url=sources[ref].canonical_url,
+            )
+            for number, ref in enumerate((ref for ref in ids if ref in sources), 1)
+        ]
         return ReportResponse(
             data=ReportRead(
                 **ReportSummary.model_validate(row).model_dump(),
-                content=ReportDraft.model_validate(version.content_json),
+                viewed_version=version.version,
+                versions=versions,
+                run_status=run.status,
+                content=content,
+                document=document,
+                comparisons=comparisons,
+                references=references,
                 review_history=[ReviewResult.model_validate(r.payload) for r in reviews],
                 artifact_history=[ArtifactView.model_validate(a) for a in artifacts],
                 calls=[AuditView.model_validate(c) for c in calls],

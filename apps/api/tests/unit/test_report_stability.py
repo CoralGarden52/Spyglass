@@ -4,6 +4,7 @@ from uuid import uuid4
 
 from app.agent.agents.reporting import ReportingNodes
 from app.agent.runtime.contracts import ReportDraft, ReportSection
+from app.infrastructure.database.knowledge import ReportVersion
 
 
 async def test_writer_cannot_silently_omit_a_persisted_claim() -> None:
@@ -13,6 +14,10 @@ async def test_writer_cannot_silently_omit_a_persisted_claim() -> None:
         run=AsyncMock(return_value=SimpleNamespace(request_json={})),
         artifacts=AsyncMock(return_value={key: SimpleNamespace(payload={}) for key in keys}),
         claims=AsyncMock(return_value=[{"id": claim_id, "skill_id": "product_capability"}]),
+        evidence=AsyncMock(return_value=[]),
+        rows=AsyncMock(
+            side_effect=lambda model: [SimpleNamespace(version=1)] if model is ReportVersion else []
+        ),
         save_report=AsyncMock(return_value=uuid4()),
     )
     context = SimpleNamespace(
@@ -20,7 +25,10 @@ async def test_writer_cannot_silently_omit_a_persisted_claim() -> None:
         call=AsyncMock(
             return_value={
                 "title": "Controlled report",
-                "sections": [{"skill_id": key, "claim_ids": []} for key in keys],
+                "executive_summary": None,
+                "key_findings": [],
+                "actions": [],
+                "sections": [{"skill_id": key, "narrative": [], "claim_ids": []} for key in keys],
             }
         ),
     )
@@ -43,13 +51,27 @@ async def test_outline_preserves_every_claim_through_server_mapping() -> None:
             return_value=SimpleNamespace(request_json={"user_message": "User named targets"})
         ),
         artifacts=AsyncMock(return_value={k: SimpleNamespace(payload={}) for k in keys}),
-        claims=AsyncMock(return_value=[{"id": i, "skill_id": "product_capability"} for i in ids]),
+        claims=AsyncMock(
+            return_value=[
+                {"id": i, "skill_id": "product_capability", "evidence_ids": []} for i in ids
+            ]
+        ),
+        evidence=AsyncMock(return_value=[]),
+        rows=AsyncMock(
+            side_effect=lambda model: [SimpleNamespace(version=1)] if model is ReportVersion else []
+        ),
         save_report=AsyncMock(return_value=uuid4()),
     )
     context = SimpleNamespace(
         store=store,
         call=AsyncMock(
-            return_value={"title": "Outline report", "sections": [{"skill_id": k} for k in keys]}
+            return_value={
+                "title": "Outline report",
+                "executive_summary": None,
+                "key_findings": [],
+                "actions": [],
+                "sections": [{"skill_id": k, "narrative": []} for k in keys],
+            }
         ),
     )
     node = ReportingNodes(context, 2)
@@ -68,6 +90,39 @@ async def test_outline_preserves_every_claim_through_server_mapping() -> None:
     assert [str(i) for i in plan.sections[0].claim_ids] == ids
     assert all(s.claim_ids == [] for s in plan.sections[1:])
     assert "claims" not in context.call.call_args.args[2]
+
+
+async def test_report_keeps_specific_data_notes_without_injecting_generic_disclaimers() -> None:
+    evidence_id, claim_id = uuid4(), uuid4()
+    note = "官网月付报价与上一版公告不同，当前对比采用官网月付口径。"
+    statement = "按席位收费使团队费用随成员数增长。"
+    payload = {"limitations": [note], "revenue_paths": []}
+    store = SimpleNamespace(
+        artifacts=AsyncMock(
+            return_value={"business_model": SimpleNamespace(status="complete", payload=payload)}
+        ),
+        claims=AsyncMock(
+            return_value=[
+                {
+                    "id": str(claim_id),
+                    "skill_id": "business_model",
+                    "statement": statement,
+                    "status": "supported",
+                    "evidence_ids": [str(evidence_id)],
+                }
+            ]
+        ),
+        rows=AsyncMock(return_value=[]),
+    )
+    context = SimpleNamespace(
+        store=store,
+        definitions={"business_model": {"kind": "advanced", "manifest": {"name": "商业模式"}}},
+    )
+    draft = await ReportingNodes(context, 2).build_draft()
+    assert draft.limitations == []
+    assert draft.sections[0].limitations == [note]
+    assert draft.sections[0].claims[0].statement == statement
+    assert draft.sections[0].claims[0].evidence_ids == [evidence_id]
 
 
 async def test_truncated_analysis_is_directed_back_to_analyst_even_when_model_review_passes() -> (

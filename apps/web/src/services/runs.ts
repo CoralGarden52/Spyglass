@@ -37,6 +37,14 @@ export const cancelRun = (id: string, key: string) =>
     headers: { 'Idempotency-Key': key },
     body: '{}',
   });
+export const getResumeStatus = (id: string) =>
+  request<components['schemas']['ResumeStatus']>(`/runs/${encodeURIComponent(id)}/resume`);
+export const resumeRun = (id: string, key: string) =>
+  request<components['schemas']['RunResponse']>(`/runs/${encodeURIComponent(id)}/resume`, {
+    method: 'POST',
+    headers: { 'Idempotency-Key': key },
+    body: '{}',
+  });
 export const activeRun = (run?: RunView) =>
   !!run && ['pending', 'running', 'cancel_requested', 'waiting_approval'].includes(run.status);
 export async function listRunEvents(id: string): Promise<RunEvent[]> {

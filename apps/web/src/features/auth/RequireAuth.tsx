@@ -1,14 +1,11 @@
-import { Navigate, Outlet } from 'react-router';
+import { Navigate, Outlet, useOutletContext } from 'react-router';
 import { useIdentity } from './session';
+import { ContentPlaceholder } from '../../components/ContentPlaceholder';
 
 export function RequireAuth() {
+  const outletContext = useOutletContext();
   const { data, isPending, error, refetch } = useIdentity();
-  if (isPending)
-    return (
-      <main className="route-state" role="status">
-        正在恢复登录状态…
-      </main>
-    );
+  if (isPending) return <ContentPlaceholder page />;
   if (error)
     return (
       <main className="route-state" role="alert">
@@ -20,5 +17,5 @@ export function RequireAuth() {
       </main>
     );
   if (!data) return <Navigate to="/login" replace />;
-  return <Outlet />;
+  return <Outlet context={outletContext} />;
 }

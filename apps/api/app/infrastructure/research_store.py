@@ -3,7 +3,7 @@ import json
 from typing import Any, TypeVar, cast
 from uuid import UUID, uuid5
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -15,6 +15,7 @@ from app.infrastructure.database.knowledge import (
     AnalysisArtifact,
     Claim,
     ClaimEvidence,
+    CompetitorProfile,
     Evidence,
     QualityReview,
     Report,
@@ -26,7 +27,8 @@ from app.infrastructure.database.knowledge import (
 )
 from app.infrastructure.database.research import Run
 from app.infrastructure.database.skills import SkillVersion
-from app.infrastructure.event_store import EventStore
+from app.infrastructure.database.workspace import CompetitorRecord
+from app.infrastructure.event_store import ACTIVE_STEP, EventStore
 
 T = TypeVar("T", bound=RunEntity)
 
@@ -69,6 +71,18 @@ class ResearchStore:
         values = {**values, "tenant_id": self.context.tenant_id, "run_id": self.run_id}
         async with self.sessions() as db:
             await db.execute(insert(entity).values(**values).on_conflict_do_nothing())
+            if entity is CompetitorProfile:
+                await db.execute(
+                    insert(CompetitorRecord)
+                    .values(
+                        id=values["id"],
+                        tenant_id=self.context.tenant_id,
+                        name=values["canonical_name"],
+                        normalized_name=values["canonical_name"].strip().lower(),
+                        website=values["profile_json"].get("website"),
+                    )
+                    .on_conflict_do_nothing(constraint="uq_directory_tenant_name")
+                )
             await db.commit()
         return cast(UUID, values["id"])
 
@@ -151,7 +165,7 @@ class ResearchStore:
                 "title": page.get("title", ""),
                 "origin_type": page["origin"],
                 "content_hash": fingerprint,
-                "permission_note": "公开检索摘要；需结合原网页核验"
+                "permission_note": "公开检索摘要"
                 if page["origin"] in {"search_snippet", "search_summary"}
                 else "公开页面，已检查 robots；保存受控文本片段",
             },
@@ -232,6 +246,20 @@ class ResearchStore:
                 "digest": digest(payload),
             },
         )
+        # Failure cleanup may have reserved this revision with an empty placeholder.
+        # Completed analyses remain immutable; actual recovery replaces only empty results.
+        async with self.sessions() as db:
+            await db.execute(
+                update(AnalysisArtifact)
+                .where(
+                    AnalysisArtifact.id == artifact_id,
+                    AnalysisArtifact.tenant_id == self.context.tenant_id,
+                    AnalysisArtifact.run_id == self.run_id,
+                    AnalysisArtifact.status == "insufficient_evidence",
+                )
+                .values(status=payload["status"], payload=payload, digest=digest(payload))
+            )
+            await db.commit()
         evidence = {e["id"] for e in await self.evidence()}
 
         async def extract(value: Any) -> None:
@@ -285,7 +313,7 @@ class ResearchStore:
                 "revision": round_number + 1,
                 "status": payload["status"],
             },
-            "artifact:" + str(artifact_id),
+            f"artifact:{artifact_id}:{digest(payload)}",
         )
         return artifact_id
 
@@ -339,25 +367,38 @@ class ResearchStore:
                 .where(Report.id == report_id, Report.tenant_id == self.context.tenant_id)
                 .with_for_update()
             )
-            if row is not None:
-                row.current_version = max(row.current_version, round_number + 1)
-            await db.execute(
-                insert(ReportVersion)
-                .values(
-                    id=uuid5(report_id, str(round_number)),
-                    tenant_id=self.context.tenant_id,
-                    run_id=self.run_id,
-                    report_id=report_id,
-                    version=round_number + 1,
-                    content_json=draft.model_dump(mode="json"),
+            if row is None:
+                raise DomainError(404, "not_found", "报告不存在或无权访问")
+            latest = await db.scalar(
+                select(ReportVersion)
+                .where(
+                    ReportVersion.report_id == report_id,
+                    ReportVersion.tenant_id == self.context.tenant_id,
                 )
-                .on_conflict_do_nothing()
+                .order_by(ReportVersion.version.desc())
+                .limit(1)
             )
+            content = draft.model_dump(mode="json")
+            if latest is not None and latest.content_json == content:
+                version = latest.version
+            else:
+                version = max(round_number + 1, latest.version + 1 if latest else 1)
+                db.add(
+                    ReportVersion(
+                        id=uuid5(report_id, str(version - 1)),
+                        tenant_id=self.context.tenant_id,
+                        run_id=self.run_id,
+                        report_id=report_id,
+                        version=version,
+                        content_json=content,
+                    )
+                )
+            row.current_version, row.title = version, draft.title
             await db.commit()
         await self.events.emit(
             "report.updated",
-            {"report_id": str(report_id), "version": round_number + 1},
-            f"report:{report_id}:{round_number + 1}",
+            {"report_id": str(report_id), "version": version},
+            f"report:{report_id}:{version}",
         )
         return report_id
 
@@ -365,7 +406,7 @@ class ResearchStore:
         from uuid import uuid4
 
         call_id = uuid4()
-        await self.put(RuntimeCall, {"id": call_id, **values})
+        await self.put(RuntimeCall, {"id": call_id, "step_id": ACTIVE_STEP.get(), **values})
         if values["kind"] == "model":
             await self.events.model_call(call_id, values)
 
@@ -384,7 +425,9 @@ class ResearchStore:
             f"review:{round_number}",
         )
 
-    async def status(self, status: str, error: str | None = None) -> None:
+    async def status(
+        self, status: str, error: str | None = None, *, assistant_reply: str | None = None
+    ) -> None:
         if status not in {"completed", "failed", "cancelled", "needs_review"}:
             raise ValueError("terminal_status_required")
         usages = [c.usage_json for c in await self.rows(RuntimeCall) if c.kind == "model"]
@@ -395,5 +438,8 @@ class ResearchStore:
             else None,
         }
         await self.events.finish(
-            status, error, usage if any(u is not None for u in usages) else None
+            status,
+            error,
+            usage if any(u is not None for u in usages) else None,
+            assistant_reply=assistant_reply,
         )

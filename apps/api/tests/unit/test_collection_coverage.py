@@ -5,6 +5,7 @@ import pytest
 
 from app.agent.agents.collection import CollectionNodes
 from app.agent.runtime.contracts import CollectionPlan
+from app.infrastructure.database.events import ToolCall
 from app.infrastructure.providers.chat import ProviderError
 
 
@@ -38,8 +39,11 @@ class MemoryCollectionStore:
             "request": {"mode": mode},
         }
         self.saved = []
+        self.attempts = []
 
     async def rows(self, model):
+        if model is ToolCall:
+            return self.attempts
         return [SimpleNamespace(payload=self.plan)]
 
     async def evidence(self):
@@ -56,7 +60,7 @@ async def test_quick_collection_covers_every_competitor_and_core_category() -> N
     async def call(*args, **kwargs):
         return {"searches": [{"query": "Cursor official features", "category": "product"}]}
 
-    async def tool(name, arguments, skill):
+    async def tool(name, arguments, skill, **kwargs):
         queries.append(arguments["query"])
         return [{"url": "https://controlled.example", "excerpt": "controlled summary"}]
 
@@ -89,7 +93,7 @@ async def test_collector_model_failure_uses_safe_coverage_searches() -> None:
     async def call(*args, **kwargs):
         raise ProviderError("model_output_truncated")
 
-    async def tool(name, arguments, skill):
+    async def tool(name, arguments, skill, **kwargs):
         queries.append(arguments["query"])
         return [{"url": "https://controlled.example", "excerpt": "controlled summary"}]
 
@@ -112,7 +116,7 @@ async def test_collector_model_failure_uses_safe_coverage_searches() -> None:
     assert all("site:" not in query for query in queries)
 
 
-async def test_empty_results_are_rewritten_once_and_do_not_retry_provider_errors() -> None:
+async def test_empty_results_and_provider_errors_consume_one_attempt_per_direction() -> None:
     store = MemoryCollectionStore(["Alpha"])
     queries = []
 
@@ -125,7 +129,7 @@ async def test_empty_results_are_rewritten_once_and_do_not_retry_provider_errors
             ]
         }
 
-    async def tool(name, arguments, skill):
+    async def tool(name, arguments, skill, **kwargs):
         queries.append(arguments["query"])
         if "pricing" in arguments["query"]:
             raise ProviderError("search_http_429")
@@ -146,8 +150,8 @@ async def test_empty_results_are_rewritten_once_and_do_not_retry_provider_errors
     )
     with pytest.raises(ProviderError, match="^collection_unavailable$"):
         await CollectionNodes(context).collector({})
-    assert len(queries) == 5
-    assert len(set(queries)) == 5
+    assert len(queries) == 3
+    assert len(set(queries)) == 3
 
 
 def test_query_coverage_long_identity_keeps_128_character_contract() -> None:
@@ -180,14 +184,14 @@ def test_unverified_site_domain_is_not_used_and_large_plan_is_bounded() -> None:
     assert len(large) == 30
 
 
-async def test_only_low_relevance_summaries_trigger_one_broader_query() -> None:
+async def test_low_relevance_summaries_do_not_trigger_paid_rewrites() -> None:
     store = MemoryCollectionStore(["Alpha"])
     queries = []
 
     async def call(*args, **kwargs):
         return {"searches": []}
 
-    async def tool(name, arguments, skill):
+    async def tool(name, arguments, skill, **kwargs):
         queries.append(arguments["query"])
         return [
             {
@@ -206,9 +210,9 @@ async def test_only_low_relevance_summaries_trigger_one_broader_query() -> None:
         },
     )
     await CollectionNodes(context).collector({})
-    assert len(queries) == 6
+    assert len(queries) == 3
     # Rejected candidates remain available to the store's source/score audit policy.
-    assert len(store.saved) == 6
+    assert len(store.saved) == 3
 
 
 def test_model_review_query_keeps_entity_context_and_bounded_recent_date() -> None:
@@ -228,3 +232,63 @@ def test_model_review_query_keeps_entity_context_and_bounded_recent_date() -> No
     assert "AI software" in reviews[0]
     assert "after:2025-10-21" in reviews[0]
     assert "2099" not in reviews[0]
+
+
+@pytest.mark.parametrize("mode,expected", [("quick", 6), ("standard", 8), ("deep", 8)])
+def test_query_variants_share_one_product_direction_budget(mode, expected) -> None:
+    from collections import Counter
+
+    from app.agent.agents.queries import coverage_searches
+
+    collection = CollectionPlan(
+        searches=[
+            {"query": f"{name} {category} variant {i}", "category": category}
+            for name in ["Alpha", "Beta"]
+            for category in ["product", "pricing", "review", "market"]
+            for i in range(5)
+        ]
+    )
+    tasks = coverage_searches(
+        ["Alpha", "Beta", "alpha"], collection, mode, "general_analysis", date(2026, 11, 26)
+    )
+    counts = Counter((task.competitor_name.casefold(), task.category) for task in tasks)
+    assert len(tasks) == expected
+    assert set(counts.values()) == {1}
+
+
+@pytest.mark.parametrize("outcome", ["empty", "failed", "low_relevance"])
+async def test_collector_reentry_reuses_attempts_even_without_usable_results(outcome) -> None:
+    store = MemoryCollectionStore(["Alpha"], mode="deep")
+    queries = []
+    planning_calls = 0
+
+    async def call(*args, **kwargs):
+        nonlocal planning_calls
+        planning_calls += 1
+        return {"searches": []}
+
+    async def tool(name, arguments, skill, *, idempotency_key):
+        store.attempts.append(SimpleNamespace(idempotency_key=idempotency_key))
+        queries.append(arguments["query"])
+        if outcome == "failed":
+            raise ProviderError("search_http_429")
+        if outcome == "empty":
+            return []
+        return [{"url": "https://controlled.example", "excerpt": "unverified summary"}]
+
+    context = SimpleNamespace(
+        store=store,
+        call=call,
+        tool=tool,
+        definitions={
+            "ai_llm": {"id": "ai_llm", "kind": "scenario", "instructions": "", "manifest": {}}
+        },
+    )
+    for state in [{}, {"review_result": {"issues": [{"target": "collector"}]}}]:
+        if outcome == "low_relevance":
+            await CollectionNodes(context).collector(state)
+        else:
+            with pytest.raises(ProviderError, match="^collection_unavailable$"):
+                await CollectionNodes(context).collector(state)
+    assert len(queries) == 3
+    assert planning_calls == 1

@@ -8,7 +8,14 @@ from app.application.run_events import stream_run_events
 from app.application.run_preparation import RunRequest
 from app.application.runs import RunService
 from app.core.dependencies import Context, Database, IdempotencyKey, WriteContext
-from app.domain.run_schemas import EmptyCommand, EventList, RunCreated, RunList, RunResponse
+from app.domain.run_schemas import (
+    EmptyCommand,
+    EventList,
+    ResumeStatus,
+    RunCreated,
+    RunList,
+    RunResponse,
+)
 from app.infrastructure.event_store import EventStore
 
 router = APIRouter(prefix="/api/v1", tags=["runs"])
@@ -59,7 +66,16 @@ async def resume(
     context: WriteContext,
     key: IdempotencyKey,
 ) -> RunResponse:
-    return await RunService(db, context, request.app.state.executor).resume(run_id)
+    return await RunService(db, context, request.app.state.executor).resume(
+        run_id, key, request.app.state.settings
+    )
+
+
+@router.get("/runs/{run_id}/resume", response_model=ResumeStatus)
+async def resume_status(
+    run_id: UUID, request: Request, db: Database, context: Context
+) -> ResumeStatus:
+    return await RunService(db, context, request.app.state.executor).resume_status(run_id)
 
 
 @router.get("/runs/{run_id}/events/history", response_model=EventList)

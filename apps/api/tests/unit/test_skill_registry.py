@@ -5,7 +5,7 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from app.agent.skills.contracts import SCHEMAS, Finding
+from app.agent.skills.contracts import SCHEMAS, Finding, SentimentResult
 from app.agent.skills.loader import SkillValidationError
 from app.agent.skills.models import CORE_IDS, Selection
 from app.agent.skills.registry import SkillRegistry
@@ -17,7 +17,7 @@ def test_all_definitions_have_real_contracts_and_content() -> None:
     assert len(registry.all()) == 13
     for item in registry.all():
         assert len(item.instructions) > 200
-        assert item.manifest.version == ("0.1.1" if item.manifest.kind == "scenario" else "0.1.0")
+        assert item.manifest.version == "0.5.0"
         assert len(item.checksum) == 64
         assert SCHEMAS[item.manifest.config_schema]().model_dump()
     assert set(CORE_IDS) == {
@@ -100,3 +100,12 @@ def test_supported_fact_requires_evidence() -> None:
         Finding(
             statement="An unsupported fixture claim", evidence_ids=[], evidence_status="supported"
         )
+
+
+def test_review_result_accepts_empty_notes_without_creating_sample_data() -> None:
+    result = SentimentResult(
+        status="insufficient_evidence", reviews=[], sampling_bias=[], limitations=[]
+    )
+    assert result.reviews == []
+    assert result.limitations == []
+    assert result.sampling_bias == []

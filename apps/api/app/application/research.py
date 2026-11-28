@@ -37,12 +37,28 @@ class ResearchService:
             raise DomainError(404, "not_found", "调研不存在或无权访问")
         return ProjectResult(data=ProjectView.model_validate(row))
 
-    async def list_projects(self, query: str, limit: int, offset: int) -> ProjectList:
-        rows, total = await self.repository.list_projects(query, limit, offset)
+    async def list_projects(
+        self,
+        query: str,
+        limit: int,
+        offset: int,
+        status: str = "",
+        sort: str = "updated",
+        scenario: str = "",
+    ) -> ProjectList:
+        rows, total = await self.repository.list_projects(
+            query, limit, offset, status, sort, scenario
+        )
         return ProjectList(
-            data=[ProjectView.model_validate(row) for row in rows],
+            data=rows,
             meta=PageMeta(total=total, limit=limit, offset=offset),
         )
+
+    async def archive(self, project_id: UUID) -> ProjectResult:
+        row = await self.repository.archive(project_id)
+        result = ProjectResult(data=ProjectView.model_validate(row))
+        await self.database.commit()
+        return result
 
     async def create_project(self, payload: ProjectInput, key: str) -> ProjectResult:
         checksum = fingerprint(payload)
@@ -67,7 +83,9 @@ class ResearchService:
         )
 
     async def create_thread(self, payload: ThreadInput, key: str) -> ThreadResult:
-        await self.project(payload.project_id)
+        project = await self.project(payload.project_id)
+        if project.data.status == "archived":
+            raise DomainError(409, "project_archived", "项目已归档，无法创建新会话")
         checksum = fingerprint(payload)
         row = await self.repository.create_thread(payload, key, checksum)
         if row.request_hash != checksum:

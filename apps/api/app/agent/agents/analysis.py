@@ -21,6 +21,14 @@ class AnalysisNodes:
         previous = state.get("review_result") or {}
         issues = previous.get("issues", [])
         existing = await self.c.store.artifacts()
+        saved = existing.get(skill_id)
+        if (
+            self.c.resuming
+            and saved is not None
+            and saved.revision == state.get("review_count", 0) + 1
+            and saved.status in {"complete", "partial"}
+        ):
+            return str(saved.id)
         # Analyst-directed repairs only recompute the affected Skill and dependants.
         targeted = {i.get("skill_id") for i in issues if i.get("target") == "analyst"}
         if (
@@ -59,7 +67,7 @@ class AnalysisNodes:
             ]
             output = await self.c.call(
                 "analyst",
-                skill["instructions"] + "\n" + ANALYST,
+                scenario["instructions"] + "\n" + skill["instructions"] + "\n" + ANALYST,
                 {
                     "schema_version": 1,
                     "run_id": str(run.id),
@@ -106,6 +114,10 @@ class AnalysisNodes:
                         "fingerprint": sample.fingerprint,
                         "source_platform": sample.payload["source_platform"],
                     }
+                    if "competitor_name" in skill["output_schema"].get("$defs", {}).get(
+                        "ReviewObservation", {}
+                    ).get("properties", {}):
+                        observation["competitor_name"] = sample.payload["competitor_name"]
                     accepted[sample.fingerprint] = observation
                     async with self.c.store.sessions() as db:
                         row = await db.get(ReviewSample, sample.id)
@@ -115,7 +127,7 @@ class AnalysisNodes:
                 output["reviews"] = list(accepted.values())
                 if len(accepted) < len(samples):
                     output["status"] = "partial"
-                    output["limitations"].append("存在尚未完成分类的真实样本，未分类数量单独报告")
+                    output["limitations"].append(f"{len(samples) - len(accepted)} 条评价未完成分类")
             return str(await self.c.store.artifact(skill, output, state.get("review_count", 0)))
         except ProviderError as exc:
             output = empty_analysis(skill["output_schema"], str(exc))
@@ -134,13 +146,10 @@ class AnalysisNodes:
         # All three depend on the completed base analyses, not on each other.
         import asyncio
 
-        await asyncio.gather(
-            *(
-                self.skill(i, state)
-                for i in ("swot_analysis", "market_landscape", "business_model")
-                if i in self.c.definitions
-            )
-        )
+        async with asyncio.TaskGroup() as tasks:
+            for skill_id in ("swot_analysis", "market_landscape", "business_model"):
+                if skill_id in self.c.definitions:
+                    tasks.create_task(self.skill(skill_id, state))
         if "strategic_recommendation" in self.c.definitions:
             await self.skill("strategic_recommendation", state)
         return {

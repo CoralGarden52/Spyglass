@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
+import { ContentPlaceholder } from '../../components/ContentPlaceholder';
 import { Box, Check, Shapes } from 'lucide-react';
 import { Link } from 'react-router';
 import {
@@ -32,14 +33,13 @@ export function WorkbenchSkills() {
         <div className="section-title">
           <Box size={23} />
           <h2>场景技能</h2>
-          <p>选择一个主场景，定义研究维度与来源优先级。</p>
         </div>
         <Link className="text-button" to="/skills">
           管理技能
         </Link>
       </div>
       {skills.isPending ? (
-        <p role="status">正在加载技能…</p>
+        <ContentPlaceholder />
       ) : skills.error ? (
         <div role="alert">
           技能加载失败：{skills.error.message}{' '}
@@ -90,7 +90,6 @@ export function WorkbenchSkills() {
                   {s.name}
                 </label>
               ))}
-            <span className="core-note">基础分析不可关闭</span>
           </div>
           <div className="advanced-skills">
             <div className="section-heading">
@@ -141,14 +140,9 @@ export function WorkbenchSkills() {
                   </label>
                 ))}
             </div>
-            {store.advancedSelection === 'auto' && (
-              <p className="muted">
-                根据主场景与报告模式的技能清单规则选择增强项；已停用的技能会被排除。
-              </p>
-            )}
             <div className="skill-preview" aria-label="技能计划预览" aria-live="polite">
-              {plan.isFetching ? (
-                '正在解析技能计划…'
+              {plan.isPending ? (
+                <ContentPlaceholder />
               ) : plan.error ? (
                 <span role="alert">
                   {plan.error.message}{' '}
@@ -158,8 +152,8 @@ export function WorkbenchSkills() {
                 </span>
               ) : (
                 plan.data && (
-                  <>
-                    <strong>计划预览 · {plan.data.data.skills.length} 项技能</strong>
+                  <details>
+                    <summary>计划预览 · {plan.data.data.skills.length} 项技能</summary>
                     <span>
                       {plan.data.data.skills
                         .map(
@@ -168,8 +162,7 @@ export function WorkbenchSkills() {
                         )
                         .join(' · ')}
                     </span>
-                    <small>仅校验配置，尚未创建运行或调用模型。</small>
-                  </>
+                  </details>
                 )
               )}
             </div>

@@ -1,29 +1,29 @@
 schema_version: 1
 id: market_landscape
 name: 市场格局分析
-description: 基于可核验来源整理参与者、定位、竞争梯队与差异，不虚构市场份额。
-version: 0.1.0
+description: 按客户任务、预算、地区和期间界定市场，比较参与者、替代方案、定位、渠道及五力压力，区分规模与传播信号，识别有需求依据的细分机会和竞争动向。
+version: 0.5.0
 kind: advanced
 entrypoint: SKILL.md
 applies_to:
-- analyst
+  - analyst
 requires:
-- normalized_evidence
+  - normalized_evidence
 allowed_tools:
-- evidence_search
-- knowledge_retrieval
+  - evidence_search
+  - knowledge_retrieval
 input_schema: EvidenceInput
 output_schema: MarketResult
 config_schema: AnalysisConfig
 dimensions:
-- 参与者
-- 定位
-- 竞争差异
+  - 参与者
+  - 定位
+  - 竞争差异
 source_priorities:
-- 已标准化证据
-- 上游分析产物
+  - 已标准化证据
+  - 上游分析产物
 review_aspects:
-- 功能
-- 价格
-- 体验
+  - 功能
+  - 价格
+  - 体验
 recommended_advanced: {}

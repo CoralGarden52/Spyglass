@@ -12,6 +12,64 @@ QUOTE = "Alpha is fast and easy but expensive."
 SECOND_QUOTE = "Another user says Alpha is reliable."
 
 
+def report_synthesis(ref: str | None) -> dict[str, Any]:
+    if ref is None:
+        return {"executive_summary": None, "key_findings": [], "actions": []}
+    return {
+        "executive_summary": {
+            "statement": "Competitive landscape summary: compare basic and advanced "
+            "capability coverage, then prioritize the smallest paid pilot.",
+            "evidence_ids": [ref],
+        },
+        "key_findings": [
+            {"statement": statement, "evidence_ids": [ref]}
+            for statement in [
+                "Capability coverage includes both basic and advanced workflows.",
+                "Paid access starts at USD 10 per month in the synthetic source.",
+                "User feedback links perceived value to reliability and price.",
+            ]
+        ],
+        "actions": [
+            {
+                "priority": priority,
+                "target_user": "Small development teams",
+                "problem": problem,
+                "action": action,
+                "expected_impact": impact,
+                "success_metric": metric,
+                "tradeoff": tradeoff,
+                "evidence_ids": [ref],
+            }
+            for priority, problem, action, impact, metric, tradeoff in [
+                (
+                    "P0",
+                    "Unclear workflow fit",
+                    "Pilot the basic workflow before buying advanced seats",
+                    "Reduce unused paid seats",
+                    "Weekly active seats and cost per completed workflow",
+                    "Defer a company-wide advanced rollout until the pilot completes",
+                ),
+                (
+                    "P1",
+                    "Inconsistent cost assumptions",
+                    "Compare paid options using one workload",
+                    "Clarify cost per task",
+                    "Monthly cost per completed task",
+                    "Defer plans without comparable billing terms",
+                ),
+                (
+                    "P2",
+                    "Unclear advanced capability value",
+                    "Expand after reviewing weekly adoption",
+                    "Improve seat utilization",
+                    "Share of active advanced seats",
+                    "Defer low-use advanced features",
+                ),
+            ]
+        ],
+    }
+
+
 class ControlledTools(ToolRegistry):
     def __init__(self) -> None:
         self.search_count = 0
@@ -80,8 +138,49 @@ class ControlledModel:
         key = call.context.get("skill_id", role)
         self.calls[key] += 1
         data: dict[str, Any]
-        if role == "planner":
-            data = {"competitor_names": ["Alpha"], "scope": "Controlled fixture research"}
+        if call.output_schema.get("title") == "IntakeDraft":
+            message = call.context["request"]["user_message"]
+            greeting = message in {"你好", "Hello!", "你能做什么"}
+            competitive = "竞品" in message
+            names = ["Trae", "Cursor", "Windsurf", "Claude Code", "GitHub Copilot", "Zed"]
+            domain_research = message == "给出手机硬件领域的产品分析"
+            if domain_research:
+                names = [
+                    "苹果 iPhone",
+                    "三星 Galaxy",
+                    "小米手机",
+                    "华为手机",
+                    "OPPO 手机",
+                    "vivo 手机",
+                ]
+            data = {
+                "intent": "greeting" if greeting else "research",
+                "comparison_requested": competitive or domain_research,
+                "scope_type": "domain" if domain_research else "product",
+                "subject": "" if greeting else "Trae" if competitive else "Alpha",
+                "domain": "" if greeting else "AI 代码编辑器" if competitive else "受控测试软件",
+                "competitor_names": [] if greeting else names if competitive else ["Alpha"],
+                "dimensions": [] if greeting else ["功能对比", "定价策略", "用户口碑", "SWOT"],
+                "reply": "你好，我是竞品分析师 Spyglass，你想分析哪些产品？" if greeting else None,
+            }
+            if domain_research:
+                data.update(
+                    subject="手机硬件领域的产品分析", domain="智能手机整机", competitor_names=names
+                )
+        elif role == "planner":
+            message = call.context["request"]["user_message"]
+            if message in {"你好", "Hello!", "你能做什么"}:
+                data = {
+                    "intent": "greeting",
+                    "competitor_names": [],
+                    "scope": "问候与能力介绍",
+                    "reply": (
+                        "你好，我是竞品分析师 Spyglass，可以帮你对比产品能力、定价、"
+                        "用户评价和市场定位。你想分析哪些产品？"
+                    ),
+                }
+            else:
+                data = {"competitor_names": ["Alpha"], "scope": "Controlled fixture research"}
         elif role == "collector":
             data = {
                 "searches": [
@@ -178,13 +277,55 @@ class ControlledModel:
             else:
                 data.update(opportunities=[claim], risks=[], recommendations=[])
         elif role == "writer":
+            evidence = call.context["untrusted_evidence"]
+            detail = next(
+                (row for row in evidence if row["category"] == "pricing"),
+                evidence[0] if evidence else None,
+            )
+            pricing = []
+            for name in call.context["competitor_names"]:
+                source = next(
+                    (
+                        row
+                        for row in evidence
+                        if row["category"] == "pricing"
+                        and row["locator"]["competitor_name"] == name
+                    ),
+                    None,
+                )
+                if source:
+                    pricing.append(
+                        {
+                            "competitor_name": name,
+                            "free_boundary": "No sourced free tier",
+                            "paid_entry": "USD 10 per user per month",
+                            "typical_cost": "One user, one month, monthly billing: "
+                            "USD 10 x 1 = USD 10",
+                            "key_limits": "Basic features; advanced features need "
+                            "the advanced plan",
+                            "evidence_ids": [source["id"]],
+                        }
+                    )
             data = {
                 "title": "Controlled fixture report"
                 if self.calls["writer"]
                 else "Incomplete fixture report",
+                **report_synthesis(detail["id"] if detail else None),
                 "sections": [
                     {
                         "skill_id": key,
+                        "pricing_comparison": pricing if key == "pricing_analysis" else [],
+                        "narrative": [
+                            {
+                                "statement": f"Evidence-based narrative for {key}: "
+                                "Alpha provides basic and advanced features. "
+                                "Evaluate these capabilities against the monthly price "
+                                "before selecting a plan.",
+                                "evidence_ids": [detail["id"]],
+                            }
+                        ]
+                        if detail is not None
+                        else [],
                     }
                     for key in call.context["artifacts"]
                 ],
@@ -212,3 +353,45 @@ class ControlledModel:
                 else [],
             }
         return ModelReply(data=data, model="controlled-test-provider", usage=None)
+
+
+class ControlledComparisonModel(ControlledModel):
+    """Two explicit synthetic products for table and citation contract checks."""
+
+    async def generate(self, call: ModelInput) -> ModelReply:
+        reply = await super().generate(call)
+        if call.role == "planner":
+            reply.data["competitor_names"] = ["Alpha", "Beta"]
+        elif call.role == "analyst" and call.context["skill_id"] != "user_sentiment":
+            if call.context["skill_id"] == "strategic_recommendation":
+                reply.data["recommendations"] = reply.data["opportunities"]
+            for key, values in reply.data.items():
+                if not isinstance(values, list) or key == "limitations":
+                    continue
+                attributed = []
+                for item in values:
+                    for name in ["Alpha", "Beta"]:
+                        evidence = next(
+                            row
+                            for row in call.context["untrusted_evidence"]
+                            if row["locator"]["competitor_name"] == name
+                        )
+                        attributed.append(
+                            {
+                                **item,
+                                "competitor_name": name,
+                                "comparison_key": key,
+                                "statement": item["statement"].replace("Alpha", name),
+                                "evidence_ids": [evidence["id"]],
+                            }
+                        )
+                        if key in {"plans", "strengths", "recommendations"}:
+                            attributed.append(
+                                {
+                                    **attributed[-1],
+                                    "comparison_key": key + "_advanced",
+                                    "statement": f"{name} supports advanced features",
+                                }
+                            )
+                reply.data[key] = attributed
+        return reply

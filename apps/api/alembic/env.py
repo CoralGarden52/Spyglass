@@ -4,7 +4,14 @@ from sqlalchemy import create_engine
 
 from alembic import context
 from app.core.config import Settings
-from app.infrastructure.database import accounts, events, knowledge, research, skills  # noqa: F401
+from app.infrastructure.database import (  # noqa: F401
+    accounts,
+    events,
+    knowledge,
+    research,
+    skills,
+    workspace,
+)
 from app.infrastructure.database.base import Base
 
 config = context.config

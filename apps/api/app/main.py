@@ -15,6 +15,8 @@ from app.api.reports import router as reports_router
 from app.api.research import router as research_router
 from app.api.runs import router as runs_router
 from app.api.skills import router as skills_router
+from app.api.workspace import router as workspace_router
+from app.application.competitor_autofill import CompetitorAutofill
 from app.core.config import ROOT, Settings
 from app.core.errors import ErrorResponse, install_error_handlers
 from app.infrastructure.event_store import fail_orphaned_runs
@@ -50,6 +52,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             ResearchRunner(resources, config, provider, ToolRegistry(client, config)),
             config.local_run_capacity,
         )
+        autofill = CompetitorAutofill(resources, provider, application.state.executor.runner.tools)
         # Liveness remains available before migrations. Never execute orphaned work twice.
         try:
             await resources.check_migration()
@@ -58,9 +61,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         else:
             await fail_orphaned_runs(resources.sessions)
             application.state.recovery_status = "complete"
+            if (
+                config.app_env != "test"
+                and config.model_configured
+                and config.deepseek3_api_key.get_secret_value()
+            ):
+                autofill.start()
         try:
             yield
         finally:
+            await autofill.close()
             await application.state.executor.close()
             await client.aclose()
             await resources.close()
@@ -101,6 +111,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(skills_router)
     application.include_router(reports_router)
     application.include_router(runs_router)
+    application.include_router(workspace_router)
     return application
 
 

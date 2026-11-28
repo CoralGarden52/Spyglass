@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { ContentPlaceholder } from '../components/ContentPlaceholder';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useOutletContext, useParams } from 'react-router';
 import {
@@ -10,7 +11,6 @@ import {
   Globe,
   Menu,
   RefreshCw,
-  Share2,
   Shapes,
   Sparkles,
   Square,
@@ -25,6 +25,7 @@ import { RunEventCard } from '../features/runs/RunEventCard';
 import { useRunEvents } from '../features/runs/useRunEvents';
 import { StageTimeline } from '../features/runs/StageTimeline';
 import { RunActivity } from '../features/runs/RunActivity';
+import { ResumeRunAction } from '../features/runs/ResumeRunAction';
 
 const statuses: Record<string, string> = {
   pending: '等待执行',
@@ -122,12 +123,7 @@ export function ResearchSession() {
       void client.invalidateQueries({ queryKey: ['report', reportId] });
     setReconnect((value) => value + 1);
   };
-  if (thread.isPending)
-    return (
-      <main className="route-state" role="status">
-        正在读取研究会话…
-      </main>
-    );
+  if (thread.isPending) return <ContentPlaceholder page />;
   if (thread.error)
     return (
       <main className="route-state" role="alert">
@@ -162,6 +158,7 @@ export function ResearchSession() {
           <h1>{thread.data?.data.title}</h1>
         </div>
         <div className="session-actions">
+          {run && <ResumeRunAction key={run.id} runId={run.id} status={run.status} />}
           <span className="session-mode">
             {
               (
@@ -172,22 +169,18 @@ export function ResearchSession() {
               )[run?.selection?.mode ?? project.data?.data.mode ?? 'standard']
             }
           </span>
-          <button
-            className="outline-button session-secondary-action"
-            disabled
-            title="分享功能尚未开放"
-          >
-            <Share2 size={15} />
-            分享
-          </button>
-          <button
-            className="outline-button session-secondary-action"
-            disabled
-            title="报告导出将在后续切片开放"
-          >
-            <Download size={15} />
-            导出
-          </button>
+          {typeof reportId === 'string' && (
+            <Link className="outline-button session-secondary-action" to={`/reports/${reportId}`}>
+              <Download size={15} />
+              报告中心
+            </Link>
+          )}
+          {runId && (
+            <Link className="outline-button session-secondary-action" to={`/runs/${runId}`}>
+              <Activity size={15} />
+              运行追踪
+            </Link>
+          )}
           <span className={`run-status ${activeRun(run) ? 'is-running' : ''}`} role="status">
             {run ? (statuses[run.status] ?? run.status) : '尚未开始'}
           </span>
@@ -248,7 +241,7 @@ export function ResearchSession() {
         >
           <div className="conversation-scroll">
             {messages.isPending ? (
-              <p role="status">正在恢复消息…</p>
+              <ContentPlaceholder />
             ) : messages.error ? (
               <div className="form-error" role="alert">
                 {messages.error.message}
@@ -340,7 +333,7 @@ export function ResearchSession() {
                 </div>
               )}
               {events.isPending && runId ? (
-                <p role="status">正在读取持久化事件…</p>
+                <ContentPlaceholder />
               ) : events.error ? (
                 <p role="alert" className="form-error">
                   {events.error.message}
@@ -392,7 +385,7 @@ export function ResearchSession() {
               </button>
             </p>
           ) : (
-            <p role="status">正在读取研究配置…</p>
+            <ContentPlaceholder />
           )}
         </section>
         <section
@@ -437,9 +430,6 @@ export function ResearchSession() {
                 {tab.title}
               </button>
             ))}
-            <button disabled title="尚未实现基于真实数据的报告图表">
-              图表
-            </button>
             <button
               role="tab"
               aria-selected={reportTab === 'sources'}
@@ -455,7 +445,9 @@ export function ResearchSession() {
               <div className="session-empty">
                 <BookOpen size={32} />
                 <h2>{activeRun(run) ? '正在收集与分析公开资料' : '尚无报告'}</h2>
-                <p>报告由 Writer 实际保存后显示。你可以在左侧查看真实步骤、工具调用和质检记录。</p>
+                <p>
+                  {activeRun(run) ? '分析完成后，报告会显示在这里。' : '开始调研后查看分析结果。'}
+                </p>
               </div>
             )}
           </div>
@@ -464,9 +456,11 @@ export function ResearchSession() {
               <Globe size={12} />
               基于本轮可追溯来源
             </span>
-            <button className="text-button" disabled title="PDF 导出将在报告中心切片开放">
-              导出 PDF（待开放）
-            </button>
+            {typeof reportId === 'string' && (
+              <Link className="text-button" to={`/reports/${reportId}`}>
+                完整报告与导出 <ArrowUpRight size={14} />
+              </Link>
+            )}
           </div>
         </section>
       </div>

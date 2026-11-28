@@ -498,6 +498,7 @@
 }
 .session-shell .session-composer-actions {
   margin-top: 7px;
+  justify-content: flex-end;
 }
 .session-shell .session-composer-actions .primary-button {
   padding: 9px 15px;
@@ -584,46 +585,6 @@
   align-items: center;
   gap: 6px;
 }
-.report-caveats {
-  border: 1px solid #e6ede8;
-  border-radius: 9px;
-  background: #f7faf8;
-  margin: 0 0 19px !important;
-}
-.report-caveats.needs-review {
-  background: #fcfaf5;
-  border-color: #eee8d9;
-}
-.report-caveats > summary {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  list-style: none;
-  padding: 11px 12px;
-  font-size: 11px;
-  color: #607667;
-}
-.report-caveats.needs-review > summary {
-  color: #937547;
-}
-.report-caveats > summary strong {
-  font-weight: 500;
-}
-.report-caveats > summary span {
-  margin-left: auto;
-  color: #9b9f93;
-  font-size: 10px;
-}
-.report-caveats > div {
-  border-top: 1px solid #e9ede8;
-  padding: 10px 13px;
-}
-.report-caveats p {
-  font-size: 11px;
-  color: #7b857e;
-  line-height: 1.9;
-  margin: 0 0 6px;
-}
 .persisted-section {
   padding: 19px 0 15px;
   border-bottom-color: #edf0ee;
@@ -643,6 +604,11 @@
   font-size: 12px;
   font-weight: 450;
   color: #95a79a;
+}
+.report-narrative p {
+  margin: 14px 0;
+  line-height: 1.85;
+  overflow-wrap: anywhere;
 }
 .report-claim-grid {
   display: grid;
@@ -694,7 +660,7 @@
   color: #5b8a70;
   padding: 0 2px;
 }
-.persisted-section .section-limitations {
+.persisted-section .section-data-notes {
   margin-bottom: 7px;
 }
 .persisted-section details summary {
@@ -1177,13 +1143,6 @@
   .source-score {
     gap: 18px;
   }
-  .report-caveats > summary {
-    flex-wrap: wrap;
-    gap: 5px;
-  }
-  .report-caveats > summary span {
-    font-size: 9px;
-  }
 }
 @media (prefers-reduced-motion: reduce) {
   .session-shell .sidebar,
@@ -1197,4 +1156,30 @@
   .session-shell .stage-timeline .stage-running .stage-icon {
     animation: none;
   }
+}
+/* Competitor columns share the report's citation sequence. */
+.comparison-table {
+  min-width: 640px;
+  table-layout: fixed;
+}
+.comparison-table th:first-child {
+  width: 140px;
+}
+.comparison-table td p {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.citation-reference {
+  margin-inline-start: 4px;
+}
+.report-references ol {
+  list-style: none;
+  padding: 0;
+}
+.report-references li {
+  margin-block: 12px;
+}
+.report-references li > a {
+  display: block;
+  overflow-wrap: anywhere;
 }

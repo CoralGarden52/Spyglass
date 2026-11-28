@@ -2,6 +2,7 @@ import type { RunEvent } from '../../services/runs';
 
 const names: Record<string, string> = {
   'run.started': '研究开始',
+  'run.resumed': '从断点继续研究',
   'run.completed': '研究完成',
   'run.failed': '研究失败',
   'run.cancelled': '研究已取消',

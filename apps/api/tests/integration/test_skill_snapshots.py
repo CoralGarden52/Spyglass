@@ -123,7 +123,7 @@ def test_snapshot_is_atomic_frozen_and_idempotent(api_client: TestClient) -> Non
     replay = api_client.portal.call(prepare)
     assert replay == first
     assert len(first.skills) == 6
-    assert all(s.version == ("0.1.1" if s.kind == "scenario" else "0.1.0") for s in first.skills)
+    assert all(s.version == "0.5.0" for s in first.skills)
 
     async def inspect():
         async with api_client.app.state.resources.sessions() as db:
@@ -176,7 +176,7 @@ def test_version_transition_preserves_history_and_can_migrate_config(
     manifest = root / "user_sentiment/manifest.yaml"
     manifest.write_text(
         manifest.read_text("utf-8")
-        .replace("version: 0.1.0", "version: 1.0.0")
+        .replace("version: 0.5.0", "version: 1.0.0")
         .replace("config_schema: SentimentConfig", "config_schema: AnalysisConfig"),
         "utf-8",
     )
@@ -184,8 +184,8 @@ def test_version_transition_preserves_history_and_can_migrate_config(
     current = api_client.get("/api/v1/skills/user_sentiment")
     assert current.status_code == 200
     assert current.json()["data"]["config_status"] == "migration_required"
-    assert current.json()["data"]["config_version"] == "0.1.0"
-    historical = api_client.get("/api/v1/skills/user_sentiment?version=0.1.0").json()["data"]
+    assert current.json()["data"]["config_version"] == "0.5.0"
+    historical = api_client.get("/api/v1/skills/user_sentiment?version=0.5.0").json()["data"]
     assert historical["manifest_checksum"] == before["manifest_checksum"]
     assert historical["instructions"] == before["instructions"]
     assert (

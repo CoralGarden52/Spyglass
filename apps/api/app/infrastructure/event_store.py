@@ -7,6 +7,7 @@ from typing import Any
 from uuid import UUID, uuid4, uuid5
 
 from sqlalchemy import func, select, update
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.application.auth import TenantContext
@@ -85,14 +86,13 @@ class EventStore:
     async def request_cancel(self) -> None:
         async with self.sessions() as db:
             run = await self.lock(db)
-            if run.status not in TERMINAL:
+            if run.status not in TERMINAL and run.status != "cancel_requested":
                 run.status = "cancel_requested"
                 await self.append(
                     db,
                     run,
                     "run.cancel_requested",
                     {"status": "cancel_requested"},
-                    uuid5(run.id, "cancel-request"),
                 )
             await db.commit()
 
@@ -202,12 +202,24 @@ class EventStore:
                 )
             await db.commit()
 
-    async def start_tool(self, name: str, args: dict[str, Any]) -> UUID:
+    async def start_tool(
+        self, name: str, args: dict[str, Any], *, idempotency_key: str | None = None
+    ) -> UUID | None:
         call_id = uuid4()
         async with self.sessions() as db:
             run = await self.lock(db)
             if run.status in TERMINAL:
                 raise DomainError(409, "run_terminal", "运行已经结束")
+            # Reserve before the network call. Failed/empty attempts consume the same
+            # budget, including concurrent invocations and later collector repairs.
+            if idempotency_key is not None and await db.scalar(
+                select(ToolCall.id).where(
+                    ToolCall.tenant_id == run.tenant_id,
+                    ToolCall.run_id == run.id,
+                    ToolCall.idempotency_key == idempotency_key,
+                )
+            ):
+                return None
             safe = public_arguments(args)
             db.add(
                 ToolCall(
@@ -218,7 +230,7 @@ class EventStore:
                     tool_name=name,
                     args_redacted_json=safe,
                     status="running",
-                    idempotency_key=str(call_id),
+                    idempotency_key=idempotency_key or str(call_id),
                 )
             )
             await self.append(
@@ -307,7 +319,14 @@ class EventStore:
             )
             await db.commit()
 
-    async def finish(self, status: str, error: str | None, usage: dict[str, Any] | None) -> None:
+    async def finish(
+        self,
+        status: str,
+        error: str | None,
+        usage: dict[str, Any] | None,
+        *,
+        assistant_reply: str | None = None,
+    ) -> None:
         async with self.sessions() as db:
             # Thread then Run matches RunPreparation's ordering and message allocation.
             thread_id = await db.scalar(
@@ -352,22 +371,31 @@ class EventStore:
                 "failed": "研究执行失败，请查看错误原因后重试。",
                 "cancelled": "研究已取消，已保存的结果仍可查看。",
             }[status]
+            if status == "completed" and assistant_reply is not None:
+                text = assistant_reply
             message_id = uuid5(run.id, "final-message")
-            db.add(
-                Message(
+            content = {
+                "schema_version": 1,
+                "text": text,
+                "run_id": str(run.id),
+                "status": status,
+                "report_id": str(report_id) if report_id else None,
+            }
+            await db.execute(
+                insert(Message)
+                .values(
                     id=message_id,
                     tenant_id=run.tenant_id,
                     thread_id=run.thread_id,
                     run_id=run.id,
                     role="assistant",
                     sequence=int(sequence or 0) + 1,
-                    content_json={
-                        "schema_version": 1,
-                        "text": text,
-                        "run_id": str(run.id),
-                        "status": status,
-                        "report_id": str(report_id) if report_id else None,
-                    },
+                    content_json=content,
+                )
+                .on_conflict_do_update(
+                    index_elements=[Message.id],
+                    set_={"content_json": content},
+                    where=(Message.tenant_id == run.tenant_id) & (Message.run_id == run.id),
                 )
             )
             await self.append(
@@ -388,6 +416,11 @@ class EventStore:
                     "status": status,
                     "error_code": error,
                     "report_id": str(report_id) if report_id else None,
+                    **(
+                        {"intent": "greeting"}
+                        if status == "completed" and assistant_reply is not None
+                        else {}
+                    ),
                 },
             )
             project = await db.scalar(

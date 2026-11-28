@@ -62,3 +62,12 @@ test('a cancelled node does not appear completed', () => {
   cancelled.payload.status = 'cancelled';
   expect(deriveStages([cancelled]).find((s) => s.node === 'collector')?.status).toBe('cancelled');
 });
+
+test('completed greetings show no pending research stages', () => {
+  const completed = event(2, 'run.completed', '');
+  completed.payload = { status: 'completed', intent: 'greeting', report_id: null };
+  expect(deriveStages([event(1, 'agent.completed', 'planner'), completed])).toEqual([
+    { node: 'planner', label: '需求理解', status: 'completed' },
+  ]);
+  expect(deriveStages([{ ...completed, payload: { status: 'completed' } }])).toHaveLength(7);
+});

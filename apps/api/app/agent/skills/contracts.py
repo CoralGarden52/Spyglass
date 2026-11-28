@@ -50,7 +50,18 @@ class DependentAnalysisInput(EvidenceInput):
 
 
 class Finding(Contract):
-    statement: str = Field(min_length=1, max_length=2000)
+    competitor_name: str | None = Field(
+        default=None, description="本条所属竞品，使用请求中的完整名称；跨竞品综合结论为 null。"
+    )
+    comparison_key: str | None = Field(
+        default=None,
+        description="横向比较维度，同一问题对各竞品使用相同名称，如目标用户、团队月付、审批。",
+    )
+    statement: str = Field(
+        min_length=1,
+        max_length=2000,
+        description="结论先行：说明产品、竞争差异和商业影响；事实引用来源，推断说明依据。",
+    )
     evidence_ids: list[UUID]
     evidence_status: Literal["supported", "partial", "insufficient_evidence"]
 
@@ -64,7 +75,9 @@ class Finding(Contract):
 class AnalysisResult(Contract):
     schema_version: Literal[1] = 1
     status: Literal["complete", "partial", "insufficient_evidence"]
-    limitations: list[str]
+    limitations: list[str] = Field(
+        description="仅记录影响本节决策的具体数据缺口或来源冲突，每项一次；无此问题返回 []。"
+    )
 
 
 class FeatureFact(Finding):
@@ -103,6 +116,7 @@ class ReviewAspect(Contract):
 
 
 class ReviewObservation(Contract):
+    competitor_name: str | None = None
     evidence_id: UUID
     source_platform: str
     fingerprint: str
@@ -112,7 +126,11 @@ class ReviewObservation(Contract):
 
 class SentimentResult(AnalysisResult):
     reviews: list[ReviewObservation]
-    sampling_bias: list[str] = Field(min_length=1)
+    sampling_bias: list[str] = Field(
+        description=(
+            "影响评价解读的具体样本构成差异；无实质问题返回 []。平台、日期和数量按实际记录。"
+        )
+    )
 
 
 class SWOTResult(AnalysisResult):

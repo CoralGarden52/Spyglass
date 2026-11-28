@@ -4,6 +4,47 @@
 
 ## 1. 技术栈与架构原则
 
+### 研究前范围确认（2026-11-26）
+
+- POST `/api/v1/research/intake` 使用认证、Origin/CSRF 和幂等键，调用既有 ModelProvider 生成研究方式、对象或主题、领域及最多六个实际比较产品。`scope_type=product` 只用于明确指定目标产品，`subject` 是必须入选的目标产品；`scope_type=domain` 用于领域或无主次的产品研究，`subject` 仅为主题，不强制进入产品名单，也不将首个推荐产品设为目标。历史缺省类型按 product 读取。复用 `workspace_commands` 持久化同租户、同用户的幂等响应；此阶段不创建 Project/Thread/Run，不调用搜索或分析。前端为该模型请求单独保留 75 秒等待时间，避免普通请求的 15 秒限制提前中断。供应商错误返回 503，无效范围返回 502，同键异请求返回 409。
+- 工作台与会话追加请求先展示相同的可编辑确认表单，可纠正研究方式。领域模式显示“研究主题”和可自由调整的产品名单；指定产品模式显示“研究对象”并保留目标产品。十项维度由后端 Literal 协议提供且默认全选，视角默认通用／综合，市场、人群和时间默认不限；服务端在保存 intake 响应前固定初始维度、范围和空白 extra，确认后的选择和用户补充不被重置。前端移除准确性下拉，历史 scope_accuracy 字段保持可读；对象/主题/领域仍可直接编辑。额外补充只显示占位提示，不接受模型生成的预填文字。用户可勾选或添加产品；完整产品名不按空格拆分。后端拒绝空名单、超过六个、重复名称，以及指定产品模式遗漏目标产品的名单。研究类型随 ResearchBrief 持久化并注入全部后续角色，领域模式只检索确认产品，以平级产品比较和行业结论为分析视角；不需要新增数据库迁移。
+- 确认后的 `ResearchBrief` 随 RunRequest 存入既有 `request_json`，RunView 返回该配置。Planner 使用确认名单直接建立研究计划，不重新调用模型挑选产品。旧调用方未提供 brief 时仍使用 Planner；系统提示词解释“某产品的竞品”需要发现同领域竞争者，最多六个对象，不再只提取点名产品。
+- NodeContext 向 Collector/Normalizer/Analyst/Writer/Reviewer 注入确认范围与统一执行规则；报告视角、重点、市场、人群和补充背景均进入实际模型输入。四项必选核心 Skills 保持不变。
+- coverage_searches 对每个确认产品保持既有单方向搜索预算，并在查询中包含领域、指定市场与人群。评论/市场查询按时效使用近 30 天、365 天或不加日期限制；不限时间会移除模型擅自添加的日期过滤。产品/定价查询保留无发布日期的现行官方页面。此功能是创建 Run 前的范围确认，不改变 LangGraph resume 协议，不需要新增数据库迁移。
+
+### 商业研究写作治理（2026-11-26）
+
+- 角色提示词升级为 `business-research-comparison-v11`，`NodeContext.call` 为所有角色统一注入 `WRITING_STYLE`。充分证据直接陈述，商业推断说明机制，预测给出假设与时间；具体数据缺口/冲突在相关节说明一次。
+- 13 项 Skill 升为 0.5.0，工具、依赖、搜索配额不变。`limitations` 保留为具体缺口/冲突数组；`sampling_bias` 取消至少一项的要求，允许 []。Finding.statement 的 Schema 描述强调结论、依据和商业影响。历史快照的 Schema 和正文继续冻结，新版本使用新 Schema。
+- Analyst 提供结构化比较事实，Writer 负责标题、章节映射和有来源的解释性正文；Writer 同时读取分析产物与本次检索证据，补充差异原因、使用场景和商业影响。每节 `narrative` 保存段落及 Evidence ID，旧报告缺省为空列表；页面、文档和 PDF 同时展示精简比较表与正文。报告构建取消固定免责声明；Reviewer 以准确性、来源、深度、清晰度、完整性和商业价值评判，审查问题存 QualityReview，不再复制为报告通用说明。
+- 页面、文档初始化和 PDF 不生成通用研究限制章节、警告框或逐条“有来源/待验证”标签。保留具体数据说明、业务风险、样本口径、引用、状态及可打开的审查记录。详细规则与示例见 `docs/WRITING_STYLE_GOVERNANCE.zh-CN.md`。
+
+### 多竞品比较与引用（2026-11-26）
+
+- Finding 新增可选 `competitor_name`、`comparison_key`；ReviewObservation 新增可选 `competitor_name`，评论归属从持久化样本读取。历史冻结 Schema 不强加新字段。Analyst 输出明确产品及统一维度，跨产品判断保持独立。
+- 报告读取 API 新增 `comparisons`、`references`。`domain/report_presentation.py` 依照持久化研究计划的产品顺序生成行列；没有显式产品归属的历史条目保留正文，不根据查询标签推测。表格之外的结论、原始研究和证据仍可查看。
+- 引用按表格、剩余正文和结构化条目的实际展示顺序首次编号，每个 Evidence ID 全文只分配一个编号。正文与对比表的编号直接链接原始网页，新标签打开；审计面板继续提供证据详情，无网页地址的引用保留证据弹窗。来源查询限定同 Tenant、同 Run。人工文档保留 `#evidence-{id}` 关联，阅读页映射为真实 URL，按链接出现顺序编号，原研究引用接续保留，历史文档正文不改写。
+- 页面、Tiptap 文档与 PDF 共享比较数据和编号。手机表格通过滚动容器保持列宽；PDF 按每组三个产品分表并重复维度列。前端类型随 OpenAPI 生成。
+
+### 工作空间页面联通补充（2026-11-26）
+
+- 竞品概览提供 POST `/competitors/{id}/enrich` 和 `/competitors/{id}/summarize`，使用写权限、CSRF、幂等键和 `expected_updated_at`。前者每次只执行一个 DeepSeek 搜索（最多 5 个来源）与一个模型请求，同时生成公司、成立年份、总部、赛道、官网、简介及一段核心发现总结；资料仅填空字段，保留已有核心发现。模型输出 `findings` 固定一项，`statement` 是连贯段落，不含分条、引用编号、链接或来源署名；引用 ID 仅作为内部元数据保存并校验。后者保留为兼容接口，并供旧档案自动补齐总结，复用保存的来源与研究结果，不截取 Analyst 原文。
+- `0009_competitor_overview` 为竞品目录增加可空 `overview_json`，保存字段来源、来源摘要、独立总结、生成时间和模型/usage/提示词版本审计。旧记录返回空概览。引用必须属于该竞品可访问的来源或有效研究证据；官网取产品主页，不取母公司企业官网，域名必须出现在该字段引用的来源中。域名匹配兼容有无 www 前缀，排除域名子串及 URL 路径误匹配。未获资料支持的官网不写入，拒绝原因保存在 `generation.enrich.rejected_fields`，其他有效字段、来源及核心发现照常保存；已填官网不受模型建议影响。资料与总结保存后刷新直接读取，不在 GET 中自动调用模型。冲突返回 409，引用或输出格式错误返回 502，供应商错误返回 503。
+- `CompetitorAutofill` 在模型及搜索已配置、迁移就绪后启动，后台扫描已有及后续新建的 `competitor_directory`。使用 `FOR UPDATE SKIP LOCKED` 和持久化执行标记认领档案，以该租户有效创建者及成员身份调用资料补全服务；待补全档案一次合并检索，同时生成资料与核心发现。已有来源但缺少核心发现的旧档案只执行一次总结，不重复检索；已有总结及用户编辑保留。完整且无来源或已尝试的档案跳过；失败保留状态，不随刷新、重启或多进程重复付费调用。测试环境通过受控 Provider 显式启动 worker，避免使用真实付费服务。
+- 前端 `CompetitorOverview.tsx` 将自动生成的核心发现直接渲染为一个段落，兼容旧档案的多条内容，不展示列表、引用编号和链接；移除“生成总结/重新总结”按钮，以及基本资料专项搜索窗口、按钮、完成提示及长来源列表。详情在资料或核心发现生成期间读取后台保存结果，结束后停止轮询；GET 不触发搜索。已填资料通过编辑档案修改，资料引用仍保存在 `overview_json` 中。
+
+- 七个导航路由均读取真实 API；新增 `/competitors`、`/competitors/:id`、`/intelligence`、`/reports`、`/reports/:id`、`/runs`、`/runs/:id` 页面。新业务页面按路由加载，沿用现有设计系统。
+- 新增认证查询：GET `/api/v1/competitors`、`/competitors/{id}`、`/intelligence`、`/reports`、`/runs`、`/runs/{id}/trace`。列表均有 `q/limit/offset` 与 `meta.total/limit/offset`；竞品支持 `followed/category`，情报支持 `category/project_id/run_id/competitor_id/days`，报告支持 `status/days/sort`，运行支持 `status/days/mode`。每一层关联都限定当前 Tenant，外部 UUID 无权访问返回 404。
+- `0007_workspace_management` 增加独立 `competitor_directory` 和 `workspace_commands`。POST `/competitors`、PATCH `/competitors/{id}` 支持基本资料和关注状态；以 Tenant + 规范化名称去重，编辑要求 `expected_updated_at`。不可变 `CompetitorProfile` 研究快照保持原样；目录连接同租户该产品的最新快照，只有显式证据引用/竞品定位的结论才投影到档案，完整度按六项资料和四项有证据的核心分析计算。
+- GET `/workspace/summary?days=30` 聚合真实项目/报告/运行状态、近七天项目、竞品/关注数、来源、证据分类和采集日分布；没有实际 Token 记录时返回 null。GET `/research` 支持状态/场景和更新时间/创建时间/标题排序，包含真实来源/结论/竞品快照数。DELETE `/research/{id}` 只归档，项目锁和活动 Run 检查防止归档后开始研究；历史仍可读。
+- 情报基于 Evidence/Source 汇集，采集时间与发布时间分开；右栏是采集量分布，不代表互联网热度。POST `/intelligence/refresh` 接收最多十个竞品 ID，校验归属与配置，复用真实 Project/Thread/Run 和执行器；各提交边界使用稳定幂等键。没有配置时在创建草稿前拒绝。它是用户主动更新，尚无定时监测，普通刷新只重新查询。
+- GET `/reports/{id}?version=N` 返回指定版本，含 `viewed_version/versions/current_version`。PATCH 同路径接收 `expected_version/title/sections[{skill_id,heading,claims[{id,statement}]}]`，要求 Origin、CSRF、Idempotency-Key。锁定报告后校验版本及原章节/结论标识，保存新的 ReportVersion；证据关联不可由编辑请求替换。人工改写结论变为 unsupported，报告变为 needs_review，原模型分析和审查历史保留。
+- 编辑版本 ID 由 report/user/idempotency-key 生成稳定 UUID，使用既有 ReportVersion 主键实现持久幂等；同键异内容与并发版本冲突返回 409。活动 Run 的报告不能人工编辑。研究报告、原分析与证据历史不因人工编辑而覆盖。
+- `0008_report_documents` 为 ReportVersion 增加独立可空 `document_json`。PATCH `/reports/{id}/document` 接收 `{expected_version,title,document}`，保存 Tiptap 3 的受限文档树并生成新版本；GET 报告返回可空 `document`。原始 `content_json` 的章节、结论与证据保持原样，文档状态为 needs_review；原结构化编辑接口继续兼容。校验节点/属性白名单、安全链接、十六进制颜色、有限字体/字号、最多 16 层/10000 节点/20 万字符/1MB JSON，以及表格布局；拒绝原始 HTML、脚本、任意 CSS、外部图片和非法层级。
+- 前端文档路由提供纸张/目录、富文本工具栏、表格行列/合并拆分、手动新版本保存、Ctrl/⌘+S、路由离开与关闭页面提醒。文字颜色只提供默认、灰、红、橙、绿、蓝、紫；高亮只提供浅黄、浅绿、浅蓝、浅粉、浅紫及取消高亮，不调用系统全色盘，旧文档已有颜色继续保留。未保存内容不会被导出，保存失败时保留编辑器草稿。原始研究与证据折叠展示，人工改写正文与已核验研究结果分开表达。无实时协作、评论、自动保存或图片上传。PDF 优先渲染所选版本文档树（文字颜色/高亮/字号/列表/表格等），无文档时沿用结构化导出；两条路径的正文引用均可点击原网址，末尾只列统一编号与引用链接，不附来源摘要、标题和采集信息。服务端 PDF 字体使用内置中文字体，浏览器自选字体与中文粗斜体精确排版使用浏览器打印。
+- Trace 汇总 RunStep、ToolCall、RuntimeCall 和冻结技能快照；`0007` 为 RuntimeCall 增加 `step_id` 及 `input_summary_json`，记录实际活动步骤、Schema 名、上下文字段和集合数量，不保存原始私密 Prompt。并行调用按真实步骤关联；旧记录无关联时不猜测。运行事件复用 history/SSE，导出为 JSON；用量未知为空值。
+- POST `/reports/{id}/export` 接收 `{format:"pdf",version?:N}`，校验 Origin、CSRF、Idempotency-Key 和 Tenant 后，在线程池中从指定持久化 ReportVersion 生成 ReportLab 中文 A4 PDF，包含章节、结论状态、证据链接、限制和页码；不读取浏览器 DOM 或未保存编辑，不支持格式返回 422。另保留浏览器打印。测试用独立数据库，浏览器 API 18001/Web 5174 避免干扰正在运行的业务实例。
+
 | 层              | 选择                                                           | 说明                                         |
 | --------------- | -------------------------------------------------------------- | -------------------------------------------- |
 | Web             | React 19、TypeScript、Vite、TailwindCSS、Zustand、React Router | 前端应用                                     |
@@ -161,9 +202,13 @@ scenario context + normalized evidence
 
 固定为四个专业 Agent（Collector、Analyst、Writer、Reviewer）；Planner/Resolver/Normalizer 是职责明确的编排或转换节点，不额外宣传成多个自治 Agent。
 
+Planner 的 `ResearchPlan` 增加 `intent=research|greeting`（默认 research）和可空 `reply`。greeting 要求竞品列表为空、reply 非空，直接结束 Graph；research 要求至少一个竞品且 reply=null，继续 Resolver。共享系统提示词声明“竞品分析师 Spyglass”身份，Planner 区分纯问候与带研究任务的招呼。问候仍保留真实 Planner 调用、用量、Run 和事件；终态事务保存回复与完成事件，report_id=null，不调用搜索或生成报告。问候的 run.completed 事件携带 intent=greeting，前端只展示已执行的需求理解阶段。新 Run 显式清空回复状态，避免同 Thread 检查点继承上一轮问候。
+
 ```mermaid
 flowchart TD
-  START --> P[Planner] --> SR[SkillResolver] --> C[Collector] --> N[Normalizer]
+  START --> P[Planner]
+  P -->|greeting| G[Persist assistant reply] --> END
+  P -->|research| SR[SkillResolver] --> C[Collector] --> N[Normalizer]
   N --> P1[Product analysis]
   N --> P2[Pricing analysis]
   N --> P3[Review sentiment analysis]
@@ -296,7 +341,7 @@ MVP 至少建立：
 
 ### 8.1 生命周期
 
-`pending → running → completed / failed / cancelled / needs_review`；在确有审批需求时使用 `waiting_approval`，取消过程中使用 `cancel_requested`。所有状态转移应由服务端校验和持久化，最终状态不可随意返回 running。Worker 崩溃的遗留任务需要明确的恢复/失败标记策略；LocalExecutor 不宣称提供分布式故障恢复。
+`pending → running → completed / failed / cancelled / needs_review`；在确有审批需求时使用 `waiting_approval`，取消过程中使用 `cancel_requested`。所有状态转移应由服务端校验和持久化，终态只有经过校验的手动 resume 才能回到 pending，再由执行器领取为 running。Worker 崩溃的遗留任务需要明确的恢复/失败标记策略；LocalExecutor 不宣称提供分布式故障恢复。
 
 ### 8.2 RunExecutor port
 
@@ -324,7 +369,7 @@ MVP 实现有界、进程内 `LocalRunExecutor`；不能把 FastAPI `BackgroundT
 }
 ```
 
-规范事件：`run.started`、`plan.updated`、`agent.started`、`agent.completed`、`tool.started`、`tool.completed`、`message.delta`、`evidence.added`、`report.updated`、`review.failed`、`run.interrupted`、`run.completed`、`run.failed`、`run.cancelled`。所有持久关键事件应先写 DB 再向订阅者可见；断线凭 `Last-Event-ID` / `after_seq` 重放，恢复后继续 live stream。实时逐 Token delta 可以选定明确的批量/持久化策略，但必须保证重连后的**最终消息正确**、不重复拼接。前端必须按 `event_id`/seq 去重。
+规范事件：`run.started`、`run.resumed`、`plan.updated`、`agent.started`、`agent.completed`、`tool.started`、`tool.completed`、`message.delta`、`evidence.added`、`report.updated`、`review.failed`、`run.interrupted`、`run.completed`、`run.failed`、`run.cancelled`。所有持久关键事件应先写 DB 再向订阅者可见；断线凭 `Last-Event-ID` / `after_seq` 重放，恢复后继续 live stream。实时逐 Token delta 可以选定明确的批量/持久化策略，但必须保证重连后的**最终消息正确**、不重复拼接。前端必须按 `event_id`/seq 去重。
 
 SSE 使用 `GET /runs/{id}/events`，Run 创建使用单独 POST，天然适配浏览器 GET 订阅。后端要处理客户端断开和订阅取消，但不因此隐式取消业务 Run。
 
@@ -353,7 +398,8 @@ SSE 使用 `GET /runs/{id}/events`，Run 创建使用单独 POST，天然适配�
 | GET              | `/runs/{run_id}`                | Run 状态、统计与关联                     |
 | GET (SSE)        | `/runs/{run_id}/events`         | `after_seq` / Last-Event-ID，回放 + 实时 |
 | POST             | `/runs/{run_id}/cancel`         | 显式请求取消                             |
-| POST             | `/runs/{run_id}/resume`         | 仅允许有有效 pending interrupt 的恢复    |
+| GET              | `/runs/{run_id}/resume`         | 查询当前 Run 是否有可恢复断点及待执行节点 |
+| POST             | `/runs/{run_id}/resume`         | 幂等地继续存在有效断点的中断 Run |
 | POST             | `/runs/{run_id}/scope-changes`  | 记录运行中范围变更请求                   |
 | GET              | `/competitors`                  | 租户内竞品档案列表                       |
 | GET              | `/competitors/{competitor_id}`  | 概况/能力/套餐/评价/来源                 |
@@ -442,9 +488,9 @@ MVP Docker Compose 服务可为 `web`、`api`、`postgres`（安装 pgvector）�
 - Normalizer 只保存来源片段中的逐字评论；同一 Evidence 可对应多个样本，通过服务器 fingerprint 区分，并验证方面 opinion_span 属于对应引用。报告统计来自最新 sentiment artifact，旧修订分类不参与新版本聚合；同时保留真实样本总数、已分类/未分类数、四分类和独立方面分母。未找到合法评论时保持零样本和不足说明。
 - 模型适配支持兼容 Chat Completions 的 JSON/SSE、显式 stream=true、真实 usage、响应大小限制与脱敏错误；全局 semaphore 计入排队时间的单调用超时。未知 Token 为 null。调用审计仅保存角色/工具、Prompt 版本、输入/输出摘要哈希、模型/usage、起止时间和错误码，不记录密钥或隐藏推理。
 - `0004_research_runtime` 建立 research_plans、sources、evidence、competitors、review_samples、analysis_artifacts、claims、claim_evidence、reports、report_versions、runtime_calls、quality_reviews，并为 runs 增加 request_json。所有私有实体通过 Tenant/Run 外键及仓储过滤关联；当前 competitors 是本轮有来源快照，完整可复用知识档案留在 Slice 5。
-- `0005_langgraph_checkpoint` 用 SDK 初始化独立 langgraph schema。含并发索引的 SDK setup 只在部署迁移中执行；必须在线升级，`--sql` 明确报错且不会连接数据库。每 Run 使用已建表的 PostgreSQL Checkpointer，避免运行时并发 setup 死锁。业务 ORM 不管理 SDK 表。State 保存引用而非网页正文；当前内部 checkpoint 读取定位 Thread 最新 Run，历史业务报告另行版本化持久保存。
+- `0005_langgraph_checkpoint` 用 SDK 初始化独立 langgraph schema。含并发索引的 SDK setup 只在部署迁移中执行；必须在线升级，`--sql` 明确报错且不会连接数据库。每 Run 使用已建表的 PostgreSQL Checkpointer，避免运行时并发 setup 死锁。业务 ORM 不管理 SDK 表。State 保存引用而非网页正文；LangGraph 的 configurable.thread_id 使用独立 Run UUID，业务 Thread UUID 仍保存在 State，避免后继 Run 覆盖前一个 Run 的恢复位置。读取兼容旧版业务 Thread 键下的历史 checkpoint，按租户、项目、Thread 与 Run 校验归属；执行续跑时迁移选中的状态及 pending writes，原历史保留。历史业务报告另行版本化持久保存。
 - `LocalRunExecutor` 有界管理任务，DB 原子 claim 防止重复执行。取消、初始化错误、清理错误均尝试持久化明确终态；Run 总预算后只执行有界无模型清理。它不宣称具备进程崩溃后的分布式恢复/可靠队列；公开恢复和重启遗留任务处理在后续切片继续完善。
-- Reviewer 合并确定性引用/Schema 检查与模型独立审查，按 target 路由真实节点，保存每轮问题和内容摘要；摘要排除新分配的 Claim ID，仅 ID 变化不能当作返工成功。最多两次返工，无变化或仍不合格进入 needs_review。Writer 只能选本轮已有 Claim，事实正文由持久化 Claim/分析产物构建。
+- Reviewer 合并确定性引用/Schema 检查与模型独立审查，按 target 路由真实节点，保存每轮问题和内容摘要；摘要包含解释性正文并排除新分配的 Claim ID，仅 ID 变化不能当作返工成功。最多两次返工，无变化或仍不合格进入 needs_review。服务器无损保留本轮已有 Claim；Writer 基于分析产物与本轮检索证据撰写段落，正文引用须属于当前 Run，并接受 Reviewer 核验。
 - 新增认证只读 API：GET `/research/{project_id}/reports`、GET `/reports/{report_id}`、GET `/evidence/{evidence_id}`；路径为 UUID，统一错误和生成的 TS 类型保持同步。报告返回当前结构化版本、质量历史、真实调用和产物修订，项目详情可查看/刷新和打开证据。此为当前最小结果读回，不提前宣布 Slice 4 的 Run 创建/SSE/实时双栏或 Slice 5 的完整报告中心完成。
 
 ## 16. DeepSeek Search 原生来源字段（2026-10-20 用户变更）
@@ -459,13 +505,16 @@ MVP Docker Compose 服务可为 `web`、`api`、`postgres`（安装 pgvector）�
 ## 17. Slice 4 已实现协议（2026-10-21）
 
 - `0006_run_events` 新增 run_events、run_steps、tool_calls。均有 Tenant/Run 复合外键；事件 `(run_id,seq)` 唯一，写入持有 Run 行锁，step 的 ContextVar 隔离并行节点。终态操作按 Thread → Run 顺序加锁，原子保存 Run 状态、唯一最终 assistant 消息和终态事件；完成后不能被迟到取消逆转。
-- 新增认证接口（统一 `/api/v1` 前缀）：POST/GET `/threads/{id}/runs`、GET `/runs/{id}`、GET `/runs/{id}/events/history?after_seq&limit`、GET SSE `/runs/{id}/events?after_seq`、POST `/runs/{id}/cancel` 与 `/resume`、GET `/research/{project_id}/threads`。写操作要求 CSRF、可信 Origin 和 Idempotency-Key；取消本身为幂等状态转移。无人工 interrupt 的当前 Graph 对 resume 明确返回 409 `run_not_resumable`，UI 不提供伪恢复按钮。
+- 新增认证接口（统一 `/api/v1` 前缀）：POST/GET `/threads/{id}/runs`、GET `/runs/{id}`、GET `/runs/{id}/events/history?after_seq&limit`、GET SSE `/runs/{id}/events?after_seq`、POST `/runs/{id}/cancel` 与 `/resume`、GET `/research/{project_id}/threads`。写操作要求 CSRF、可信 Origin 和 Idempotency-Key；取消本身为幂等状态转移。失败、取消或带运行错误的 needs_review 可在存在有效 checkpoint 时通过 resume 继续原 Run；普通已完成或仅质检需复核的 Run、缺失断点、归档项目返回 409。GET resume 查询能力，POST resume 要求幂等键、租户授权、CSRF 与会话活动 Run 锁；重复请求不再次调度。会话页和运行详情页提供“断点续跑”。恢复调用 ainvoke(None, Run 配置)，不指定 checkpoint_id，原生复用成功任务的 pending writes；同节点内已完成的分析按冻结技能与审查轮次复用。搜索次数预算仍按原 Run 计数，已尝试方向不重复联网。新报告追加版本，原报告保留；最终助手消息按 Run 更新而不重复插入。重启后先将遗留活动 Run 标为 process_restarted，再由用户手动续跑，不自动调度，也不引入审批 interrupt。
 - RunView 返回持久化状态、selection、起止时间、错误、真实 usage、report_id。创建在同 Thread 事务锁及活动唯一索引之上进行；提交锁覆盖配置/本地容量检查与提交，配置不足或容量满不留下新 pending。相同创建键重放原 Run，不重新调模型。
 - RunEventView v1：`{event_id:UUID,schema_version:1,seq,run_id,thread_id,type,timestamp,payload}`。事件涵盖 run.started/completed/failed/cancel_requested/cancelled、agent.started/completed、tool.started/completed、model.completed、plan.updated、evidence.added、analysis.updated、report.updated、review.updated 和 message.delta。`run.completed` 的 payload.status 可为 completed/needs_review；message.delta 引用最终持久化消息，不模拟逐 Token 输出。
 - SSE `id` 为 event_id，支持 after_seq 与 Last-Event-ID，游标必须属于当前 Tenant/Run；JSON 历史分页 limit 为 1..500，终态仍排空剩余页。心跳为注释，断线不取消；订阅循环复查会话有效性和成员关系。前端按 Run 独立保存 seq/id 并去重，重连最多三次，刷新读取历史、消息和报告；真实节点阶段由事件推导，独立分析汇合后才标记完成。
 - 当前执行器仍为单 API 进程。启动时把遗留 pending/running/cancel_requested 显式标记 failed/process_restarted；保留已保存报告，不能声称可跨进程续跑。正式队列与 Worker 尚未实现。
 - 工具事件只公开白名单字段、截短查询、脱敏邮箱/Bearer/sk 前缀和 URL 凭证/查询串；模型事件保存真实模型、Prompt 版本、耗时、usage 和安全错误码，不公开隐藏推理。未知用量为 null，步骤混有未知调用时不宣称完整 Token 总量。
-- 提示词版本 `product-agnostic-grounded-v5`：目标产品仅来自用户输入，禁止生产代码/系统 Prompt/默认模板绑定某产品或域名。Collector 按每个产品覆盖产品/定价/评价，再按模式增加有界查询；不执行未验证的模型 site: 域名。评价/消息使用过去 365 天的 after: 日期；无日期官方价格页仍可采纳。空/低相关结果至多改写一次（评价少于两条合格结果时也尝试），供应商错误不自动重试收费请求。六场景任意动态产品名覆盖有单元测试，不能因此承诺所有产品都有公开资料。
-- 模型输入只使用 summary；按产品/类别轮转分配证据，Normalizer 最多 max(组数,24) 条、其他角色 max(组数,32) 条，每条最多 2000 字符并标记前缀截取；不修改数据库原始摘要。Reviewer 只接收被引用证据和紧凑章节，移除重复 analysis；Writer 独立生成有 Schema 的章节 outline，服务器从持久化产物无损映射全部 Claim ID，避免复制长 UUID 列表导致格式错误。
-- 默认角色输出预算：Planner 2000、Collector 3000、Normalizer/Analyst 6000、Writer 3000、Reviewer 4000；`LLM_ROLE_MAX_TOKENS` 允许部分覆盖 100..12000。`finish_reason=length` 明确失败，不靠截断/拼补 JSON 消除错误。`LLM_PROVIDER` 显式选择 deepseek/deepseek3 对应配置；`LLM_THINKING=provider_default` 不发送额外字段，仅支持该选项的供应商可显式 enabled/disabled。原有并发 3、单调用 60 秒、Run 240 秒、最多返工 2 次不变。
+- 提示词版本 `product-agnostic-bounded-search-v6`（2026-11-26）：目标产品仅来自用户输入，禁止生产代码/系统 Prompt/默认模板绑定某产品或域名。Collector 按每个产品覆盖产品/定价/评价，各方向最多一个查询，身份消歧并入产品查询，套餐/地区/版本/额度并入价格查询；标准/深度模式只在模型提出且与任务有关时各产品增加一个市场查询。快速每产品最多 3 次，标准/深度最多 4 次，10 个产品最多 40 次。模式改变分析深度，不扩大同方向配额；不执行未验证的模型 site: 域名。评价/消息使用过去 365 天的 after: 日期；无日期官方价格页仍可采纳。
+- Run 级搜索配额使用已有 `tool_calls.idempotency_key` 和 Tenant/Run 作用域：产品名称规范化与方向生成稳定哈希，在持有 Run 行锁时查重并于实际网络调用前持久化预约。同一方向只允许第一个调用执行，无论最终成功、空结果、低相关、失败或取消，均不自动补搜；不同产品、方向和 Run 配额独立。Collector 再入读取已有 ToolCall，核心方向耗尽后跳过规划调用并复用持久化证据。Reviewer 不能因缺证据重置配额，分析仍须诚实输出 partial/insufficient_evidence，不为填满报告而追加同义搜索。无需数据库迁移，不改变公开 API/SSE 协议。
+- 模型输入只使用 summary；按产品/类别轮转分配证据，Normalizer 最多 max(组数,24) 条、其他角色 max(组数,32) 条，每条最多 2000 字符并标记前缀截取；不修改数据库原始摘要。Reviewer 只接收被引用证据和紧凑章节，移除重复 analysis；Writer 生成有 Schema 的章节和 narrative 正文，并读取检索证据；服务器校验正文引用属于当前 Run，从持久化产物无损映射全部 Claim ID，避免复制长 UUID 列表导致格式错误。段落引用纳入全文编号、Reviewer 输入和返工摘要，正文单独修改也计为产物变化。
+- 报告协议兼容增加 `executive_summary`（内部带来源、展示为首段纯文本）、`actions`（最多三项，包含优先级、用户、问题、动作、预期改善、指标、取舍和来源），章节增加 `pricing_comparison`（最多六个产品的免费边界、付费门槛、典型成本、关键限制和来源，仅用于定价章节）。Writer 校验产品名属于本次研究计划、产品不重复、引用属于当前 Run，服务器保留全部原始 Claim 和套餐记录。Reviewer 同时接收这些字段的证据，单独修改结论、成本摘要或行动也计入返工变化。历史版本缺少新增字段时按原内容读取，无数据库迁移；人工保存的正文不自动重生成。网页将完整套餐放进折叠详情，PDF 在参考来源前附完整套餐。报告级行动集中展示，主表不重复列出原始行动项；原始分析仍保留。
+- `business-research-intake-v19` 增加 `key_findings: ReportParagraph[]`，最多三项；历史版本默认空数组，Writer 响应显式声明。报告首页顺序固定为全篇总判断、关键发现、优先建议、原有 Skill 章节；网页、编辑器和 PDF 使用相同顺序，文末不重复行动清单。总判断保留内部来源且不显示行内引用，发现和建议来源优先纳入全文编号、Reviewer 输入、证据计数与返工摘要。完整分析产物已有总判断但缺少三条独立发现/三项独立建议时，确定性质检退回 Writer；不足的分析不通过虚构补齐。`report_metrics.summary` 只读取 `executive_summary.statement`，缺失时返回空字符串供界面显示明确空态，不再回退第一条 Claim。
+- 默认角色输出预算：Planner 2000、Collector 3000、Normalizer/Analyst 6000、Writer 8000、Reviewer 4000；`LLM_ROLE_MAX_TOKENS` 允许部分覆盖 100..12000。`finish_reason=length` 明确失败，不靠截断/拼补 JSON 消除错误。`LLM_PROVIDER` 显式选择 deepseek/deepseek3 对应配置；`LLM_THINKING=provider_default` 不发送额外字段，仅支持该选项的供应商可显式 enabled/disabled。原有并发 3、单调用 60 秒、Run 240 秒、最多返工 2 次不变。
 - 来源列表/证据详情显示原生 title、snippet、完整 URL、UTC date、site_name/site_icon；图标限 HTTPS、无 referrer，缺失或失败使用默认图标。评分与自定义来源指数继续按第 16 节，未知日期不改写。报告质量仍由 Reviewer 决定，完整输入链路不等于质量必定通过。

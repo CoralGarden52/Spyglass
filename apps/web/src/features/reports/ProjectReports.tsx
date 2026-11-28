@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
+import { ContentPlaceholder } from '../../components/ContentPlaceholder';
 import { useQuery } from '@tanstack/react-query';
+import { useLocation } from 'react-router';
 import { motion } from 'framer-motion';
 import {
   BookOpen,
   CalendarDays,
-  CircleAlert,
   ExternalLink,
   Files,
   Globe,
@@ -15,6 +16,16 @@ import {
 import { getEvidence, getReport, listProjectReports } from '../../services/reports';
 import type { components } from '../../types/api.generated';
 import { SourceCards } from './SourceCards';
+import { StructuredAnalysis } from './StructuredAnalysis';
+import { ComparisonTable } from './ComparisonTable';
+import {
+  citationLabel,
+  citationNumbers,
+  coveredStatements,
+  remainingAnalysis,
+} from './reportPresentation';
+import { CitationLink } from './CitationLink';
+import { PricingDetails, ReportOverview } from './ReportSupplements';
 
 function SourceIdentity({ result }: { result: components['schemas']['SearchResultMetadata'] }) {
   const [failed, setFailed] = useState(false);
@@ -46,7 +57,7 @@ function SourceIdentity({ result }: { result: components['schemas']['SearchResul
 
 function SearchMetadata({ result }: { result: components['schemas']['SearchResultMetadata'] }) {
   return (
-    <div className="report-limitations">
+    <div className="source-metadata">
       <p>
         发布时间（UTC）：
         {result.date
@@ -55,15 +66,12 @@ function SearchMetadata({ result }: { result: components['schemas']['SearchResul
       </p>
       <p>
         相关性：{result.rerank_score ?? '—'} / 3 · 权威度：
-        {result.authority === -1 ? '未知' : `${result.authority} / 4`} · 来源置信度：
+        {result.authority === -1 ? '未知' : `${result.authority} / 4`} · 来源指数：
         {result.source_confidence === null
           ? '—'
           : `${(result.source_confidence * 100).toFixed(1)} / 100`}
       </p>
-      <p className="muted">
-        置信度指数 = 70% × 相关性 / 3 + 30% × 权威度 / 4，不代表事实为真的概率。低于 1.5
-        分的相关性或缺少 summary 时不用于报告；未知日期不推断为近期。
-      </p>
+      <p className="muted">来源指数 = 70% × 相关性 / 3 + 30% × 权威度 / 4</p>
     </div>
   );
 }
@@ -74,7 +82,7 @@ const statusNames: Record<string, string> = {
   needs_review: '需复核',
   insufficient_evidence: '证据不足',
   supported: '有来源支持',
-  unsupported: '待验证',
+  unsupported: '未关联来源',
 };
 
 export function ProjectReports({ projectId }: { projectId: string }) {
@@ -101,7 +109,7 @@ export function ProjectReports({ projectId }: { projectId: string }) {
         </button>
       </div>
       {query.isPending ? (
-        <p role="status">正在读取报告…</p>
+        <ContentPlaceholder />
       ) : query.error ? (
         <div role="alert">
           {query.error.message}
@@ -139,13 +147,27 @@ export function ProjectReports({ projectId }: { projectId: string }) {
 export function SavedReport({
   id,
   view = 'content',
+  version,
+  sectionAnchors = true,
 }: {
   id: string;
   view?: 'content' | 'outline' | 'sources';
+  version?: number;
+  sectionAnchors?: boolean;
 }) {
-  const query = useQuery({ queryKey: ['report', id], queryFn: () => getReport(id), retry: false });
+  const query = useQuery({
+    queryKey: ['report', id, version],
+    queryFn: () => getReport(id, version),
+    retry: false,
+  });
   const [evidence, setEvidence] = useState<string | null>(null);
-  if (query.isPending) return <p role="status">正在加载报告内容…</p>;
+  const { hash } = useLocation();
+  useEffect(() => {
+    if (sectionAnchors && query.data && hash.startsWith('#report-section-')) {
+      document.getElementById(hash.slice(1))?.scrollIntoView({ block: 'start' });
+    }
+  }, [query.data, hash, sectionAnchors]);
+  if (query.isPending) return <ContentPlaceholder />;
   if (query.error)
     return (
       <div role="alert">
@@ -157,6 +179,8 @@ export function SavedReport({
     );
   if (!query.data) return null;
   const report = query.data.data;
+  const numbers = citationNumbers(report.references ?? []);
+  const sourceUrls = new Map(report.references?.map((ref) => [ref.evidence_id, ref.url]));
   const searchSources = report.search_sources ?? [];
   const claimCount = report.content.sections.reduce(
     (sum, section) => sum + section.claims.length,
@@ -192,30 +216,13 @@ export function SavedReport({
           <MessageSquareText size={15} />
           {typeof sampleCount === 'number' ? sampleCount : '—'} 个评价样本
         </span>
-        <span>v{report.current_version}</span>
+        <span>v{report.viewed_version}</span>
       </div>
-      {report.content.limitations.length > 0 && (
-        <details
-          className={`report-caveats ${report.content.status === 'needs_review' ? 'needs-review' : ''}`}
-        >
-          <summary>
-            <CircleAlert size={15} />
-            <strong>
-              {report.content.status === 'needs_review'
-                ? '报告仍有待复核内容'
-                : '研究范围与证据说明'}
-            </strong>
-            <span>查看 {report.content.limitations.length} 项说明</span>
-          </summary>
-          <div>
-            {report.content.limitations.map((text, index) => (
-              <p key={index}>{text}</p>
-            ))}
-          </div>
-        </details>
-      )}
       {view === 'outline' && (
         <ol className="report-outline">
+          <li>
+            <strong>全篇结论</strong>
+          </li>
           {report.content.sections.map((section) => (
             <li key={section.skill_id}>
               <strong>{section.heading}</strong>
@@ -224,56 +231,123 @@ export function SavedReport({
           ))}
         </ol>
       )}
+      {view === 'content' && (
+        <ReportOverview report={report} onEvidence={setEvidence} sectionAnchors={sectionAnchors} />
+      )}
       {view === 'content' &&
-        report.content.sections.map((section, sectionIndex) => (
-          <section className="persisted-section" key={section.skill_id}>
-            <div className="section-heading">
-              <h3>
-                <span className="report-section-number">
-                  {String(sectionIndex + 1).padStart(2, '0')}
-                </span>
-                {section.heading}
-              </h3>
-              <span className="small-badge">{statusNames[section.status] ?? section.status}</span>
-            </div>
-            <div className="report-claim-grid">
-              {section.claims.map((claim, claimIndex) => (
-                <div className="report-claim" key={claim.id}>
-                  <span className="claim-number">{claimIndex + 1}</span>
-                  <div className="claim-body">
-                    <p>{claim.statement}</p>
-                    <span className="muted">{statusNames[claim.status] ?? claim.status}</span>
-                    <div className="source-buttons">
-                      {claim.evidence_ids.map((source, index) => (
-                        <button
-                          className="text-button"
+        report.content.sections.map((section, sectionIndex) => {
+          const table = report.comparisons?.find((item) => item.skill_id === section.skill_id);
+          const covered = coveredStatements(table, section, !!report.content.actions?.length);
+          for (const paragraph of section.narrative ?? []) covered.add(paragraph.statement);
+          return (
+            <section
+              className="persisted-section"
+              key={section.skill_id}
+              id={sectionAnchors ? `report-section-${section.skill_id}` : undefined}
+            >
+              <div className="section-heading">
+                <h3>
+                  <span className="report-section-number">
+                    {String(sectionIndex + 1).padStart(2, '0')}
+                  </span>
+                  {section.heading}
+                </h3>
+                <span className="small-badge">{statusNames[section.status] ?? section.status}</span>
+              </div>
+              {table && (
+                <ComparisonTable
+                  table={table}
+                  numbers={numbers}
+                  onEvidence={setEvidence}
+                  sourceUrls={sourceUrls}
+                />
+              )}
+              {!!section.narrative?.length && (
+                <div className="report-narrative">
+                  {section.narrative.map((paragraph, index) => (
+                    <p key={index}>
+                      {paragraph.statement}{' '}
+                      {paragraph.evidence_ids.map((source) => (
+                        <CitationLink
                           key={source}
-                          onClick={() => setEvidence(source)}
-                        >
-                          证据 {index + 1}
-                        </button>
+                          id={source}
+                          label={citationLabel(numbers, source)}
+                          url={sourceUrls.get(source)}
+                          onEvidence={setEvidence}
+                        />
                       ))}
-                    </div>
-                  </div>
+                    </p>
+                  ))}
                 </div>
-              ))}
-            </div>
-            {section.limitations.length > 0 && (
-              <details className="section-limitations">
-                <summary>证据范围与限制（{section.limitations.length}）</summary>
-                {section.limitations.map((text, index) => (
-                  <p className="muted" key={index}>
-                    {text}
-                  </p>
-                ))}
+              )}
+              <div className="report-claim-grid">
+                {section.claims
+                  .filter((claim) => !covered.has(claim.statement))
+                  .map((claim, claimIndex) => (
+                    <div className="report-claim" key={claim.id}>
+                      <span className="claim-number">{claimIndex + 1}</span>
+                      <div className="claim-body">
+                        <p>{claim.statement}</p>
+                        <div className="source-buttons">
+                          {claim.evidence_ids.map((source) => (
+                            <CitationLink
+                              key={source}
+                              id={source}
+                              label={citationLabel(numbers, source)}
+                              url={sourceUrls.get(source)}
+                              onEvidence={setEvidence}
+                            />
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+              </div>
+              <StructuredAnalysis
+                analysis={remainingAnalysis(
+                  section.analysis,
+                  table,
+                  !!section.pricing_comparison?.length,
+                  !!report.content.actions?.length,
+                )}
+                onEvidence={setEvidence}
+                numbers={numbers}
+                sourceUrls={sourceUrls}
+              />
+              {section.limitations.length > 0 && (
+                <div className="section-data-notes">
+                  {[...new Set(section.limitations)].map((text, index) => (
+                    <p className="muted" key={index}>
+                      {text}
+                    </p>
+                  ))}
+                </div>
+              )}
+              <details>
+                <summary>查看结构化分析产物</summary>
+                <pre>{JSON.stringify(section.analysis, null, 2)}</pre>
               </details>
-            )}
-            <details>
-              <summary>查看结构化分析产物</summary>
-              <pre>{JSON.stringify(section.analysis, null, 2)}</pre>
-            </details>
-          </section>
-        ))}
+            </section>
+          );
+        })}
+      {view === 'content' && <PricingDetails report={report} onEvidence={setEvidence} />}
+      {view === 'content' && !!report.references?.length && (
+        <section className="report-references" aria-label="参考来源">
+          <h3>参考来源</h3>
+          <ol>
+            {report.references.map((ref) => (
+              <li key={ref.evidence_id} value={ref.number}>
+                <button className="text-button" onClick={() => setEvidence(ref.evidence_id)}>
+                  [{ref.number}] {ref.title}
+                </button>
+                <a href={ref.url} target="_blank" rel="noopener noreferrer">
+                  {ref.url}
+                </a>
+              </li>
+            ))}
+          </ol>
+        </section>
+      )}
       {view === 'sources' && searchSources.length > 0 && (
         <SourceCards sources={searchSources} onEvidence={setEvidence} />
       )}
@@ -284,9 +358,7 @@ export function SavedReport({
         </details>
       )}
       {view === 'sources' && searchSources.length === 0 && (
-        <p className="muted">
-          报告未附检索来源清单。可在内容中的证据引用查看可用出处；无证据结论应标记待验证。
-        </p>
+        <p className="muted">暂无来源清单，可通过正文引用查看出处。</p>
       )}
       {view === 'content' && (
         <>
@@ -349,7 +421,7 @@ export function SavedReport({
   );
 }
 
-function EvidenceDialog({ id, onClose }: { id: string; onClose: () => void }) {
+export function EvidenceDialog({ id, onClose }: { id: string; onClose: () => void }) {
   const query = useQuery({
     queryKey: ['evidence', id],
     queryFn: () => getEvidence(id),
@@ -372,7 +444,7 @@ function EvidenceDialog({ id, onClose }: { id: string; onClose: () => void }) {
           </button>
         </div>
         {query.isPending ? (
-          <p role="status">正在加载证据…</p>
+          <ContentPlaceholder />
         ) : query.error ? (
           <p role="alert">{query.error.message}</p>
         ) : (
@@ -381,7 +453,7 @@ function EvidenceDialog({ id, onClose }: { id: string; onClose: () => void }) {
               <h3>{query.data.data.title}</h3>
               <p className="muted">
                 {['search_snippet', 'search_summary'].includes(query.data.data.origin)
-                  ? '搜索摘要，需结合原网页核验'
+                  ? '搜索摘要'
                   : '公开网页片段'}{' '}
                 · 采集于 {new Date(query.data.data.collected_at).toLocaleString('zh-CN')}
               </p>

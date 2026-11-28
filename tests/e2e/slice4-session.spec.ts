@@ -21,6 +21,7 @@ test('public API research submission persists messages, events and report throug
     .fill('Controlled fixture: compare Alpha with public evidence');
   await expect(page.getByRole('button', { name: '开始分析', exact: true })).toBeEnabled();
   await page.getByRole('button', { name: '开始分析', exact: true }).click();
+  await page.getByRole('button', { name: '确认并开始分析', exact: true }).click();
   await expect(page).toHaveURL(/\/threads\/[\w-]+$/);
   await expect(page.locator('.session-report .persisted-section')).toHaveCount(4, {
     timeout: 30000,
@@ -59,6 +60,7 @@ test('cancel requires confirmation and keeps the durable terminal state', async 
     .getByRole('textbox', { name: '研究目标', exact: true })
     .fill('Controlled fixture slow: compare Alpha');
   await page.getByRole('button', { name: '开始分析', exact: true }).click();
+  await page.getByRole('button', { name: '确认并开始分析', exact: true }).click();
   await expect(page).toHaveURL(/\/threads\/[\w-]+$/);
   await page.getByRole('button', { name: '取消运行', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: '确认取消运行' });

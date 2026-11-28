@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.agent.skills.models import Selection
 from app.application.auth import TenantContext
 from app.domain.errors import DomainError
+from app.domain.research_brief import ResearchBrief
 from app.domain.run_schemas import RunList, RunResponse, RunView
 from app.infrastructure.database.knowledge import Report
 from app.infrastructure.database.research import Project, Run, Thread
@@ -35,9 +36,14 @@ class RunReadRepository:
             {k: v for k, v in (row.request_json or {}).items() if k in Selection.model_fields}
         )
         return RunView(
-            **RunView.model_validate(row).model_dump(exclude={"report_id", "selection"}),
+            **RunView.model_validate(row).model_dump(
+                exclude={"report_id", "selection", "research_brief"}
+            ),
             report_id=report_id,
             selection=selection,
+            research_brief=ResearchBrief.model_validate(row.request_json["research_brief"])
+            if row.request_json and row.request_json.get("research_brief") is not None
+            else None,
         )
 
     async def get(self, run_id: UUID) -> RunResponse:

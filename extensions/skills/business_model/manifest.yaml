@@ -1,31 +1,31 @@
 schema_version: 1
 id: business_model
 name: 商业模式分析
-description: 结合产品与定价证据分析收入、成本、渠道及变现方式。
-version: 0.1.0
+description: 沿价值创造、交付与获取解释客户、付费机制、渠道、成本、留存和伙伴关系，比较收入弹性、单位经济口径、规模网络效应及控制权，形成商业模式取舍。
+version: 0.5.0
 kind: advanced
 entrypoint: SKILL.md
 applies_to:
-- analyst
+  - analyst
 requires:
-- product_capability
-- pricing_analysis
+  - product_capability
+  - pricing_analysis
 allowed_tools:
-- evidence_search
-- knowledge_retrieval
+  - evidence_search
+  - knowledge_retrieval
 input_schema: DependentAnalysisInput
 output_schema: BusinessResult
 config_schema: AnalysisConfig
 dimensions:
-- 收入路径
-- 成本
-- 渠道
-- 变现
+  - 收入路径
+  - 成本
+  - 渠道
+  - 变现
 source_priorities:
-- 已标准化证据
-- 上游分析产物
+  - 已标准化证据
+  - 上游分析产物
 review_aspects:
-- 功能
-- 价格
-- 体验
+  - 功能
+  - 价格
+  - 体验
 recommended_advanced: {}

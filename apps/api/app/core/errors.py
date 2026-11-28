@@ -47,12 +47,18 @@ def install_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(HTTPException)
     async def http_error(request: Request, exc: HTTPException) -> JSONResponse:
-        codes = {404: "not_found", 405: "method_not_allowed", 401: "unauthorized", 403: "forbidden"}
+        errors = {
+            404: ("not_found", "请求的接口或资源不存在"),
+            405: ("method_not_allowed", "当前服务不支持此操作，请刷新页面后重试"),
+            401: ("unauthorized", "请登录后重试"),
+            403: ("forbidden", "无权执行此操作"),
+        }
+        code, message = errors.get(exc.status_code, ("http_error", "请求无法完成"))
         return error_response(
             request,
             exc.status_code,
-            codes.get(exc.status_code, "http_error"),
-            "请求无法完成",
+            code,
+            message,
             headers=exc.headers,
         )
 

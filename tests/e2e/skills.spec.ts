@@ -27,7 +27,7 @@ test('real registry selection, core enforcement and automatic plan preview', asy
   await page.getByRole('checkbox', { name: '市场格局分析', exact: true }).check();
   const preview = page.getByLabel('技能计划预览');
   await expect(preview).toContainText('6 项技能');
-  await expect(preview).toContainText('v0.1.0');
+  await expect(preview).toContainText('v0.5.0');
   await page.getByRole('button', { name: '自动选择', exact: true }).click();
   await page.getByRole('button', { name: '深度调研', exact: true }).click();
   await expect(preview).toContainText('8 项技能');

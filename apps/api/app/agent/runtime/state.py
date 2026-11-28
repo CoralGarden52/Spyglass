@@ -15,8 +15,10 @@ class ResearchState(TypedDict, total=False):
     sentiment_ref: str | None
     analysis_refs: dict[str, str]
     report_draft_id: str | None
+    report_version: int
     review_result: dict[str, Any] | None
     review_count: int
     status: str
     repair_changed: bool
     writer_error: str | None
+    assistant_reply: str | None

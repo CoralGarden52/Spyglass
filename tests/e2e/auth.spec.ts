@@ -94,7 +94,10 @@ test('project creation persists, searches and stays private to its account', asy
   await page.getByRole('button', { name: '创建项目', exact: true }).click();
   await page.getByRole('textbox', { name: '项目名称' }).fill('AI 编程工具研究');
   await page.getByRole('button', { name: '保存项目' }).click();
-  await page.getByRole('link', { name: /AI 编程工具研究/ }).click();
+  await page
+    .locator('.project-card')
+    .getByRole('link', { name: 'AI 编程工具研究', exact: true })
+    .click();
   const privateUrl = page.url();
   await page.reload();
   await expect(page.getByRole('heading', { name: 'AI 编程工具研究', exact: true })).toBeVisible();

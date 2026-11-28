@@ -7,8 +7,11 @@ from app.agent.agents.prompts import PROMPT_VERSION, REVIEWER, WRITER
 from app.agent.runtime.context import NodeContext
 from app.agent.runtime.contracts import (
     Issue,
+    PricingComparison,
+    ReportAction,
     ReportClaim,
     ReportDraft,
+    ReportParagraph,
     ReportSection,
     ReviewResult,
     ReviewVerdict,
@@ -18,7 +21,7 @@ from app.agent.runtime.contracts import (
 )
 from app.agent.runtime.sentiment import aggregate_reviews
 from app.agent.runtime.state import ResearchState
-from app.infrastructure.database.knowledge import ReportVersion, ReviewSample
+from app.infrastructure.database.knowledge import ReportVersion, ResearchPlanRecord, ReviewSample
 from app.infrastructure.providers.chat import ProviderError
 from app.infrastructure.research_store import digest
 
@@ -51,6 +54,14 @@ class ReportingNodes:
                         for c in owned
                     ],
                     analysis=artifact.payload if artifact else {},
+                    narrative=next((s.narrative for s in plan.sections if s.skill_id == key), [])
+                    if plan
+                    else [],
+                    pricing_comparison=next(
+                        (s.pricing_comparison for s in plan.sections if s.skill_id == key), []
+                    )
+                    if plan
+                    else [],
                     limitations=artifact.payload.get("limitations", [])
                     if artifact
                     else ["未完成分析"],
@@ -66,18 +77,22 @@ class ReportingNodes:
         for value in summary["overall"].values():
             value["ratio"] = value["count"] / len(samples) if samples else None
         return ReportDraft(
-            title=plan.title if plan else "竞品分析报告（待复核）",
+            title=plan.title if plan else "竞品分析报告",
             status="partial",
             sections=sections,
-            limitations=[
-                "基于本轮可访问来源；搜索摘要与网页原文分别标记，样本不足不代表没有用户反馈。"
-            ],
+            limitations=[],
             sentiment_summary=summary,
+            executive_summary=plan.executive_summary if plan else None,
+            key_findings=plan.key_findings if plan else [],
+            actions=plan.actions if plan else [],
         )
 
     async def writer(self, state: ResearchState) -> ResearchState:
         artifacts = await self.c.store.artifacts()
         claims = await self.c.store.claims()
+        evidence = await self.c.store.evidence()
+        plans = await self.c.store.rows(ResearchPlanRecord)
+        names = plans[0].payload["competitor_names"] if plans else []
         plan = None
         writer_error = None
         try:
@@ -86,7 +101,9 @@ class ReportingNodes:
                 WRITER,
                 {
                     "artifacts": {k: v.payload for k, v in artifacts.items()},
+                    "untrusted_evidence": evidence,
                     "request": (await self.c.store.run()).request_json,
+                    "competitor_names": names,
                     "repair": state.get("review_result"),
                 },
                 WritingOutline,
@@ -97,12 +114,52 @@ class ReportingNodes:
             expected = set(artifacts)
             if selected != expected or len(outline.sections) != len(expected):
                 raise ProviderError("schema_error:writer_references")
+            valid = {UUID(e["id"]) for e in evidence}
+            if any(c["evidence_ids"] for c in claims) and outline.executive_summary is None:
+                raise ProviderError("schema_error:writer_references")
+            synthesis: list[ReportAction | ReportParagraph | PricingComparison] = [
+                *outline.key_findings,
+                *outline.actions,
+            ]
+            if outline.executive_summary:
+                synthesis.append(outline.executive_summary)
+            for section in outline.sections:
+                pricing_names = [p.competitor_name for p in section.pricing_comparison]
+                priced_products = {
+                    item["competitor_name"]
+                    for item in artifacts[section.skill_id].payload.get("plans", [])
+                    if section.skill_id == "pricing_analysis"
+                    and item.get("competitor_name") in names
+                    and item.get("evidence_ids")
+                }
+                if (
+                    (pricing_names and section.skill_id != "pricing_analysis")
+                    or len(pricing_names) != len(set(pricing_names))
+                    or any(name not in names for name in pricing_names)
+                    or priced_products - set(pricing_names)
+                ):
+                    raise ProviderError("schema_error:writer_references")
+            if any(
+                ref not in valid
+                for item in [
+                    *synthesis,
+                    *(p for s in outline.sections for p in s.narrative),
+                    *(p for s in outline.sections for p in s.pricing_comparison),
+                ]
+                for ref in item.evidence_ids
+            ):
+                raise ProviderError("schema_error:writer_references")
             plan = WritingPlan(
                 title=outline.title,
+                executive_summary=outline.executive_summary,
+                key_findings=outline.key_findings,
+                actions=outline.actions,
                 sections=[
                     SectionPlan(
                         skill_id=s.skill_id,
                         claim_ids=[UUID(c["id"]) for c in claims if c["skill_id"] == s.skill_id],
+                        narrative=s.narrative,
+                        pricing_comparison=s.pricing_comparison,
                     )
                     for s in outline.sections
                 ],
@@ -116,22 +173,35 @@ class ReportingNodes:
             writer_error = str(exc)
         draft = await self.build_draft(plan)
         report_id = await self.c.store.save_report(draft, state.get("review_count", 0))
-        return {"report_draft_id": str(report_id), "writer_error": writer_error}
+        versions = await self.c.store.rows(ReportVersion)
+        return {
+            "report_draft_id": str(report_id),
+            "writer_error": writer_error,
+            "report_version": max(v.version for v in versions),
+        }
 
     async def reviewer(self, state: ResearchState) -> ResearchState:
         artifacts = await self.c.store.artifacts()
         evidence = await self.c.store.evidence()
         valid = {e["id"] for e in evidence}
         versions = await self.c.store.rows(ReportVersion)
-        draft = ReportDraft.model_validate(max(versions, key=lambda v: v.version).content_json)
+        # Failure cleanup can append a partial report after the Writer checkpoint.
+        # Resume reviews the exact draft handed off by Writer, preserving its content.
+        version = state.get("report_version")
+        source = next((v for v in versions if v.version == version), None)
+        if version is not None and source is None:
+            raise ValueError("writer_report_version_missing")
+        draft = ReportDraft.model_validate(
+            (source if source is not None else max(versions, key=lambda v: v.version)).content_json
+        )
         issues = []
         if state.get("writer_error"):
             issues.append(
                 Issue(
                     type="schema_error",
                     target="writer",
-                    description="Writer 输出不符合报告 Schema 或引用约束",
-                    repair_request="按已有 Claim 和技能清单重新生成报告结构",
+                    description="Writer 的报告章节、正文或引用不符合 Schema",
+                    repair_request="保留全部技能章节，基于本次检索证据重写正文并修正引用",
                 )
             )
         for key, artifact in artifacts.items():
@@ -156,7 +226,12 @@ class ReportingNodes:
                         target="analyst",
                         skill_id=key,
                         description="分析输出不符合冻结的 Schema",
-                        repair_request="按该 Skill 的输出 Schema 重新生成结构化产物",
+                        repair_request=(
+                            "按该 Skill 的冻结 Schema 修复："
+                            + "、".join(map(str, limits))
+                            + "。删除未声明字段，引用复制完整 Evidence UUID，"
+                            "不使用审查文字中的缩写。"
+                        ),
                     )
                 )
 
@@ -195,6 +270,86 @@ class ReportingNodes:
                     repair_request="补齐全部必选与增强章节",
                 )
             )
+        sentiment = artifacts.get("user_sentiment")
+        observations = sentiment.payload.get("reviews", []) if sentiment else []
+        synthesis: list[ReportAction | ReportParagraph | PricingComparison] = [
+            *draft.key_findings,
+            *draft.actions,
+        ]
+        if draft.executive_summary:
+            synthesis.append(draft.executive_summary)
+        elif any(
+            any(claim.evidence_ids for claim in section.claims)
+            or bool(section.narrative or section.pricing_comparison)
+            for section in draft.sections
+        ):
+            issues.append(
+                Issue(
+                    type="schema_error",
+                    target="writer",
+                    description="报告缺少全篇结论",
+                    repair_request="在报告开头用一段话概括竞争格局、关键差异与推荐方向",
+                )
+            )
+        synthesis.extend(p for s in draft.sections for p in s.pricing_comparison)
+        if (
+            draft.executive_summary
+            and all(a.status == "complete" for a in artifacts.values())
+            and (
+                len(draft.key_findings) != 3
+                or len(draft.actions) != 3
+                or len({p.statement.strip() for p in draft.key_findings}) != 3
+                or len({a.action.strip() for a in draft.actions}) != 3
+            )
+        ):
+            issues.append(
+                Issue(
+                    type="schema_error",
+                    target="writer",
+                    description="全篇结论需要三条关键发现和三项优先建议",
+                    repair_request="从已有证据提炼三条独立且最影响决策的发现和三项具体优先建议，禁止重复凑数或编造事实",
+                )
+            )
+        if any(str(ref) not in valid for item in synthesis for ref in item.evidence_ids):
+            issues.append(
+                Issue(
+                    type="missing_evidence",
+                    target="writer",
+                    description="报告结论、可比成本或行动建议引用不属于当前运行证据",
+                    repair_request="依据本次真实检索结果修正结论、成本口径与行动建议引用",
+                )
+            )
+        for section in draft.sections:
+            if any(
+                str(ref) not in valid
+                for paragraph in section.narrative
+                for ref in paragraph.evidence_ids
+            ):
+                issues.append(
+                    Issue(
+                        type="missing_evidence",
+                        target="writer",
+                        skill_id=section.skill_id,
+                        description="正文段落引用不属于当前运行证据",
+                        repair_request="使用当前运行的真实来源重写该段落并修正引用",
+                    )
+                )
+        cited = (
+            {str(ref) for item in synthesis for ref in item.evidence_ids}
+            | {
+                str(ref)
+                for section in draft.sections
+                for claim in section.claims
+                for ref in claim.evidence_ids
+            }
+            | {str(row["evidence_id"]) for row in observations}
+            | {
+                str(ref)
+                for section in draft.sections
+                for paragraph in section.narrative
+                for ref in paragraph.evidence_ids
+            }
+        )
         try:
             verdict = ReviewVerdict.model_validate(
                 await self.c.call(
@@ -204,17 +359,8 @@ class ReportingNodes:
                         "report": draft.model_dump(
                             mode="json", exclude={"sections": {"__all__": {"analysis"}}}
                         ),
-                        "untrusted_evidence": [
-                            e
-                            for e in evidence
-                            if e["id"]
-                            in {
-                                str(ref)
-                                for section in draft.sections
-                                for claim in section.claims
-                                for ref in claim.evidence_ids
-                            }
-                        ],
+                        "sentiment_reviews": observations,
+                        "untrusted_evidence": [e for e in evidence if e["id"] in cited],
                         "prior_review": state.get("review_result"),
                     },
                     ReviewVerdict,
@@ -246,9 +392,18 @@ class ReportingNodes:
             {
                 "artifacts": {k: a.payload for k, a in artifacts.items()},
                 "title": draft.title,
+                "executive_summary": draft.executive_summary.model_dump(mode="json")
+                if draft.executive_summary
+                else None,
+                "key_findings": [p.model_dump(mode="json") for p in draft.key_findings],
+                "actions": [a.model_dump(mode="json") for a in draft.actions],
                 "sections": [
                     {
                         "skill": s.skill_id,
+                        "narrative": [p.model_dump(mode="json") for p in s.narrative],
+                        "pricing_comparison": [
+                            p.model_dump(mode="json") for p in s.pricing_comparison
+                        ],
                         "claims": [
                             {
                                 "statement": c.statement,
@@ -302,7 +457,6 @@ class ReportingNodes:
         )
         if terminal:
             draft.status = "complete" if final == "completed" else "needs_review"
-            draft.limitations.extend(i.description for i in issues)
             await self.c.store.save_report(draft, count)
         return {
             "review_result": result.model_dump(mode="json"),

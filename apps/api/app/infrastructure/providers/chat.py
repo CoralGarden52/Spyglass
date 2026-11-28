@@ -4,6 +4,7 @@ from typing import Any, Literal
 
 import httpx
 
+from app.agent.agents.prompts import IDENTITY
 from app.agent.runtime.contracts import ROLE_TOKEN_BUDGETS, ModelInput, ModelReply, Role
 
 
@@ -57,7 +58,8 @@ class ChatProvider:
         if not self.key:
             raise ProviderError("model_unconfigured")
         system = (
-            "You are Spyglass "
+            IDENTITY
+            + "\nYour workflow role is "
             + call.role
             + ". Return exactly one JSON object matching the supplied JSON Schema. "
             + (
@@ -66,7 +68,7 @@ class ChatProvider:
                 "or evidence IDs. "
             )
             + (
-                "Use insufficient_evidence with limitations when data is absent. "
+                "Keep absent data null or empty and preserve evidence status. "
                 "Do not output hidden reasoning or repeat the input/schema. Use compact JSON, "
                 "short atomic statements, unique citations, and no Markdown fences. "
                 "Complete required fields before optional detail. Write explanations in Chinese.\n"

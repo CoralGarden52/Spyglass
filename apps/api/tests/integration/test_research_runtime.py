@@ -1,4 +1,5 @@
 import time
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -16,7 +17,9 @@ from tests.runtime_fixtures import ControlledModel, ControlledTools
 pytestmark = pytest.mark.integration
 
 
-def test_real_graph_persists_parallel_analysis_and_directed_repairs(api_client: TestClient) -> None:
+def test_real_graph_persists_parallel_analysis_and_directed_repairs(
+    api_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
     register(api_client)
     thread_id = thread(api_client)
     token = api_client.cookies["sg_session"]
@@ -30,6 +33,8 @@ def test_real_graph_persists_parallel_analysis_and_directed_repairs(api_client: 
                 str(uuid4()),
             )
         model = ControlledModel(repair_target="analyst")
+        observed = AsyncMock(wraps=model.generate)
+        monkeypatch.setattr(model, "generate", observed)
         runner = ResearchRunner(
             api_client.app.state.resources, api_client.app.state.settings, model, ControlledTools()
         )
@@ -38,6 +43,29 @@ def test_real_graph_persists_parallel_analysis_and_directed_repairs(api_client: 
         assert model.peak_analysts == 3
         assert result["review_count"] == 2
         assert result["repair_changed"] is True
+        definitions = await ResearchStore(
+            api_client.app.state.resources.sessions, context, prepared.run_id
+        ).definitions()
+        scenario = next(item for item in definitions.values() if item["kind"] == "scenario")
+        analyst_calls = [
+            args.args[0] for args in observed.await_args_list if args.args[0].role == "analyst"
+        ]
+        assert analyst_calls
+        for call in analyst_calls:
+            assert scenario["instructions"] in call.instructions
+            assert definitions[call.context["skill_id"]]["instructions"] in call.instructions
+        reviewer_calls = [
+            args.args[0] for args in observed.await_args_list if args.args[0].role == "reviewer"
+        ]
+        assert reviewer_calls
+        for call in reviewer_calls:
+            observations = call.context["sentiment_reviews"]
+            assert observations
+            evidence = {row["id"]: row for row in call.context["untrusted_evidence"]}
+            for observation in observations:
+                assert observation["evidence_id"] in evidence
+                for aspect in observation["aspects"]:
+                    assert aspect["opinion_span"] in evidence[aspect["evidence_id"]]["excerpt"]
         checkpoint = await runner.checkpoint(context, prepared.run_id)
         assert checkpoint["run_id"] == str(prepared.run_id)
         return prepared.run_id
@@ -51,7 +79,7 @@ def test_real_graph_persists_parallel_analysis_and_directed_repairs(api_client: 
     report = api_client.get(f"/api/v1/reports/{report_id}").json()["data"]
     assert len(report["content"]["sections"]) == 4
     assert report["run_id"] == str(run_id)
-    assert len(report["search_sources"]) == 4
+    assert len(report["search_sources"]) == 3
     assert report["search_sources"][0]["result"]["source_confidence"] == 0.86
     assert report["content"]["sentiment_summary"]["sample_count"] == 1
     evidence_id = report["content"]["sections"][0]["claims"][0]["evidence_ids"][0]
@@ -78,12 +106,18 @@ def test_reviewer_routes_to_actual_responsible_node(api_client: TestClient, targ
         # A writer repair changes the selected title without recomputing analyses.
         if target == "writer":
             model.calls["writer"] = -1
+        tools = ControlledTools()
         runner = ResearchRunner(
-            api_client.app.state.resources, api_client.app.state.settings, model, ControlledTools()
+            api_client.app.state.resources, api_client.app.state.settings, model, tools
         )
         result = await runner.execute(context, prepared.run_id)
         assert result["review_count"] == 2
-        assert model.calls[target] >= 2 if target != "writer" else model.calls["writer"] == 1
+        if target == "collector":
+            # Reviewer reentry uses saved evidence rather than paying for three new searches.
+            assert model.calls["collector"] == 1
+            assert tools.search_count == 3
+        else:
+            assert model.calls["writer"] == 1
         records = await ResearchStore(
             api_client.app.state.resources.sessions, context, prepared.run_id
         ).rows(QualityReview)

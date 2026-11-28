@@ -98,10 +98,6 @@ export function SourceCards({
           />
         </label>
       </div>
-      <p className="sources-policy">
-        <ShieldCheck size={14} />
-        来源指数结合相关性与权威度，不代表事实真实性。发布时间未知的来源会明确标注。
-      </p>
       <div className="source-card-grid">
         {visible.map((source) => {
           const r = source.result;

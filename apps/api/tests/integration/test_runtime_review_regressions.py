@@ -32,7 +32,7 @@ class MissingEvidenceModel(ControlledModel):
         return reply
 
 
-def test_missing_evidence_fixture_triggers_real_collector_repair(api_client: TestClient) -> None:
+def test_missing_reference_is_repaired_without_repeating_searches(api_client: TestClient) -> None:
     register(api_client)
     thread_id = thread(api_client)
     token = api_client.cookies["sg_session"]
@@ -44,11 +44,14 @@ def test_missing_evidence_fixture_triggers_real_collector_repair(api_client: Tes
                 thread_id, RunRequest(user_message="Controlled fixture Alpha"), str(uuid4())
             )
         model = MissingEvidenceModel()
+        tools = ControlledTools()
         result = await ResearchRunner(
-            api_client.app.state.resources, api_client.app.state.settings, model, ControlledTools()
+            api_client.app.state.resources, api_client.app.state.settings, model, tools
         ).execute(context, prepared.run_id)
         assert result["status"] == "completed"
-        assert model.calls["collector"] == 2
+        assert model.calls["collector"] == 1
+        assert model.calls["product_capability"] == 2
+        assert tools.search_count == 3
         assert result["repair_changed"] is True
         from app.infrastructure.database.knowledge import QualityReview
 

@@ -3,9 +3,12 @@
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 from uuid import uuid4
 
@@ -28,11 +31,106 @@ from app.infrastructure.research_store import ResearchStore  # noqa: E402
 from app.main import create_app  # noqa: E402
 
 
+def check_browser(database_url: str, namespace: str, email: str, report_id: str) -> None:
+    """Display the live report through real API routes before its database is removed."""
+    npm = shutil.which("npm.cmd" if sys.platform == "win32" else "npm")
+    node = shutil.which("node")
+    if not npm or not node:
+        raise RuntimeError("npm and node are required for browser validation")
+    environment = {
+        **os.environ,
+        "DATABASE_URL": database_url,
+        "APP_ENV": "test",
+        "AUTH_RATE_LIMIT": "100",
+        "RATE_LIMIT_NAMESPACE": namespace,
+        "CORS_ORIGINS": '["http://127.0.0.1:5177"]',
+        "API_PROXY_TARGET": "http://127.0.0.1:18007",
+    }
+    processes = []
+    log_path = ROOT / ".artifacts/writing-style-servers.log"
+    with log_path.open("w", encoding="utf-8") as log:
+        try:
+            for command in [
+                [
+                    sys.executable,
+                    "-m",
+                    "uvicorn",
+                    "app.main:app",
+                    "--app-dir",
+                    "apps/api",
+                    "--host",
+                    "127.0.0.1",
+                    "--port",
+                    "18007",
+                    "--loop",
+                    "app.core.event_loop:database_event_loop",
+                ],
+                [
+                    npm,
+                    "run",
+                    "dev",
+                    "--workspace",
+                    "apps/web",
+                    "--",
+                    "--host",
+                    "127.0.0.1",
+                    "--port",
+                    "5177",
+                    "--strictPort",
+                ],
+            ]:
+                processes.append(
+                    subprocess.Popen(
+                        command,
+                        cwd=ROOT,
+                        env=environment,
+                        stdout=log,
+                        stderr=log,
+                    )
+                )
+            for url in [
+                "http://127.0.0.1:18007/api/v1/health/live",
+                "http://127.0.0.1:5177/",
+            ]:
+                deadline = time.monotonic() + 30
+                while True:
+                    if any(process.poll() is not None for process in processes):
+                        raise RuntimeError("Browser validation server stopped")
+                    try:
+                        with urllib.request.urlopen(url, timeout=1) as response:
+                            if response.status == 200:
+                                break
+                    except (OSError, urllib.error.URLError):
+                        pass
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("Browser validation server unavailable")
+                    time.sleep(0.25)
+            subprocess.run(
+                [node, "scripts/check_report_browser.mjs", email, report_id],
+                cwd=ROOT,
+                env=environment,
+                check=True,
+                timeout=90,
+            )
+        finally:
+            for process in reversed(processes):
+                if sys.platform == "win32":
+                    subprocess.run(
+                        ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                        capture_output=True,
+                        check=False,
+                    )
+                else:
+                    process.terminate()
+                process.wait(timeout=10)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--message", required=True)
     parser.add_argument("--scenario", default="general_analysis")
     parser.add_argument("--advanced", action="append", default=[])
+    parser.add_argument("--browser-check", action="store_true")
     args = parser.parse_args()
     message = args.message
     settings = Settings()
@@ -139,6 +237,11 @@ def main() -> None:
             output["report_read_http_status"] = report.status_code
             output["evidence_count"] = len(live["evidence"])
             output["report_sections"] = len(output["report"]["content"]["sections"])
+            path = ROOT / ".artifacts/live-research.json"
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(json.dumps(output, ensure_ascii=False, indent=2, default=str), "utf-8")
+            if args.browser_check:
+                check_browser(isolated, name, name + "@example.com", report_id)
     finally:
         assert name.startswith("spyglass_live_") and len(name) == 46
         with psycopg.connect(admin, autocommit=True) as db:

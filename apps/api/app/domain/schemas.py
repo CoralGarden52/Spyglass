@@ -73,6 +73,15 @@ class ProjectView(ProjectInput):
     tenant_id: UUID
     status: str
     created_at: datetime
+    updated_at: datetime
+
+
+class ProjectCard(ProjectView):
+    source_count: int
+    claim_count: int
+    competitor_count: int
+    report_id: UUID | None
+    thread_id: UUID | None
 
 
 class ProjectResult(BaseModel):
@@ -88,7 +97,7 @@ class PageMeta(BaseModel):
 
 class ProjectList(BaseModel):
     schema_version: Literal[1] = 1
-    data: list[ProjectView]
+    data: list[ProjectCard]
     meta: PageMeta
 
 

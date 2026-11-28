@@ -73,7 +73,11 @@ def build_graph(
     ]:
         graph.add_node(name, observed(context, name, node))
     graph.add_edge(START, "planner")
-    graph.add_edge("planner", "resolver")
+    graph.add_conditional_edges(
+        "planner",
+        lambda state: "greeting" if state.get("assistant_reply") else "research",
+        {"greeting": END, "research": "resolver"},
+    )
     graph.add_edge("resolver", "collector")
     graph.add_edge("collector", "normalizer")
     graph.add_edge("normalizer", "analyse")

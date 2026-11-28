@@ -2,10 +2,16 @@ import asyncio
 from typing import Any, Protocol, cast
 from uuid import UUID
 
+from langgraph.types import StateSnapshot
 from sqlalchemy import select
 
 from app.agent.agents.reporting import ReportingNodes
-from app.agent.runtime.checkpoint import postgres_checkpoint
+from app.agent.runtime.checkpoint import (
+    find_run_checkpoint,
+    import_run_checkpoint,
+    postgres_checkpoint,
+    run_checkpoint_config,
+)
 from app.agent.runtime.context import NodeContext, empty_analysis
 from app.agent.runtime.contracts import ModelProvider
 from app.agent.runtime.graph import build_graph
@@ -47,7 +53,8 @@ class ResearchRunner:
             from datetime import UTC, datetime
 
             row.status = "running"
-            row.started_at = datetime.now(UTC)
+            if row.started_at is None:
+                row.started_at = datetime.now(UTC)
             await store.events.append(db, row, "run.started", {"status": "running"})
             await db.commit()
             return True
@@ -77,23 +84,40 @@ class ResearchRunner:
             "status": "running",
             "repair_changed": False,
             "writer_error": None,
+            "assistant_reply": None,
         }
         failure = None
         try:
             async with asyncio.timeout(self.settings.run_timeout_seconds):
-                node_context = NodeContext(store, self.model, self.tools, await store.definitions())
+                node_context = NodeContext(
+                    store,
+                    self.model,
+                    self.tools,
+                    await store.definitions(),
+                    research_brief=(run.request_json or {}).get("research_brief"),
+                )
                 async with postgres_checkpoint(self.settings) as checkpoint:
+                    saved = await find_run_checkpoint(checkpoint, run)
+                    if saved is not None:
+                        await import_run_checkpoint(checkpoint, run, saved)
+                        state = cast(
+                            ResearchState,
+                            {
+                                key: value
+                                for key, value in saved.checkpoint["channel_values"].items()
+                                if key in ResearchState.__annotations__
+                            },
+                        )
+                        node_context.resuming = True
                     graph = build_graph(
                         node_context, checkpoint, self.settings.research_max_repairs
                     )
                     state = cast(
                         ResearchState,
                         await graph.ainvoke(
-                            state,
-                            {
-                                "configurable": {"thread_id": str(run.thread_id)},
-                                "recursion_limit": 100,
-                            },
+                            None if saved is not None else state,
+                            run_checkpoint_config(run),
+                            durability="sync",
                         ),
                     )
         except TimeoutError:
@@ -140,18 +164,31 @@ class ResearchRunner:
                 state["status"] = "cancelled" if cancelled else "failed"
                 failure = "cancel_cleanup_error" if cancelled else "failure_cleanup_error"
         # Cleanup failure cannot bypass terminal persistence on a healthy database.
-        await asyncio.shield(store.status(state["status"], failure))
+        await asyncio.shield(
+            store.status(state["status"], failure, assistant_reply=state.get("assistant_reply"))
+        )
         return state
 
     async def checkpoint(self, context: TenantContext, run_id: UUID) -> dict[str, Any]:
         store = ResearchStore(self.resources.sessions, context, run_id)
         run = await store.run()
         async with postgres_checkpoint(self.settings) as checkpoint:
-            saved = await checkpoint.aget_tuple({"configurable": {"thread_id": str(run.thread_id)}})
+            saved = await find_run_checkpoint(checkpoint, run)
             values = saved.checkpoint.get("channel_values", {}) if saved else {}
             if values.get("run_id") != str(run_id):
                 raise DomainError(404, "checkpoint_not_found", "当前检查点不属于此运行")
             return dict(values)
+
+    async def resume_snapshot(self, context: TenantContext, run_id: UUID) -> StateSnapshot | None:
+        store = ResearchStore(self.resources.sessions, context, run_id)
+        run = await store.run()
+        async with postgres_checkpoint(self.settings) as checkpoint:
+            saved = await find_run_checkpoint(checkpoint, run)
+            if saved is None:
+                return None
+            node_context = NodeContext(store, self.model, self.tools, await store.definitions())
+            graph = build_graph(node_context, checkpoint, self.settings.research_max_repairs)
+            return await graph.aget_state(saved.config)
 
 
 class LocalRunExecutor:
@@ -163,7 +200,7 @@ class LocalRunExecutor:
 
     async def submit(self, context: TenantContext, run_id: UUID) -> None:
         await ResearchStore(self.runner.resources.sessions, context, run_id).run()
-        if run_id in self.tasks:
+        if run_id in self.tasks and not self.tasks[run_id].done():
             return
         if len(self.tasks) >= self.capacity:
             raise DomainError(503, "executor_busy", "本地运行容量已满，请稍后重试")
@@ -172,8 +209,9 @@ class LocalRunExecutor:
         self.contexts[run_id] = context
 
         def completed(done: asyncio.Task[ResearchState]) -> None:
-            self.tasks.pop(run_id, None)
-            self.contexts.pop(run_id, None)
+            if self.tasks.get(run_id) is done:
+                self.tasks.pop(run_id, None)
+                self.contexts.pop(run_id, None)
             if not done.cancelled():
                 done.exception()
 

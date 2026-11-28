@@ -2,6 +2,7 @@ from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.skills.models import Selection, Snapshot
@@ -10,12 +11,14 @@ from app.application.auth import TenantContext
 from app.application.research import fingerprint
 from app.application.skills import SkillService
 from app.domain.errors import DomainError
-from app.infrastructure.database.research import Run
+from app.domain.research_brief import ResearchBrief
+from app.infrastructure.database.research import Project, Run
 from app.infrastructure.run_repository import RunRepository
 
 
 class RunRequest(Selection):
     user_message: str = Field(min_length=1, max_length=8000, pattern=r"\S")
+    research_brief: ResearchBrief | None = None
 
 
 class PreparedRun(BaseModel):
@@ -48,9 +51,21 @@ class RunPreparation:
             )
             await self.database.commit()
             return result
+        project = await self.database.scalar(
+            select(Project)
+            .where(
+                Project.id == thread.project_id,
+                Project.tenant_id == self.context.tenant_id,
+            )
+            .with_for_update()
+        )
+        if project is None or project.status == "archived":
+            raise DomainError(409, "project_archived", "项目已归档，无法开始新运行")
         if await self.repository.active(thread_id) is not None:
             raise DomainError(409, "active_run_conflict", "此会话已有活动运行")
-        selection = Selection.model_validate(request.model_dump(exclude={"user_message"}))
+        selection = Selection.model_validate(
+            request.model_dump(include=set(Selection.model_fields))
+        )
         resolution = await self.skills.resolution(selection, commit=False)
         run = Run(
             tenant_id=self.context.tenant_id,

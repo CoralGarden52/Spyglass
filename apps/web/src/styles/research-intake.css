@@ -1,0 +1,211 @@
+.workspace-dialog:has(.research-intake) {
+  width: min(800px, calc(100vw - 32px));
+  max-width: none;
+  max-height: calc(100dvh - 32px);
+  padding: 0;
+}
+.workspace-dialog:has(.research-intake)::backdrop {
+  backdrop-filter: none;
+}
+.research-intake {
+  padding: 28px;
+  animation: intake-appear 180ms ease-out;
+}
+.intake-eyebrow {
+  display: block;
+  margin-bottom: 6px;
+  color: #0c5b3d;
+  font-size: 12px;
+}
+.intake-description,
+.intake-help {
+  color: #64716c;
+  font-size: 13px;
+  line-height: 1.7;
+}
+.intake-description {
+  margin: 10px 0 22px;
+}
+.intake-section {
+  border: 0;
+  border-bottom: 1px solid #e6eae8;
+  padding: 0 0 22px;
+  margin: 0 0 22px;
+  min-width: 0;
+}
+.intake-section legend {
+  margin-bottom: 10px;
+  padding: 0;
+  font-weight: 600;
+  font-size: 14px;
+}
+.intake-section legend span {
+  margin-left: 8px;
+  color: #64716c;
+  font-weight: 400;
+  font-size: 12px;
+}
+.intake-field-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+.intake-scope-type {
+  grid-column: 1 / -1;
+}
+.research-intake label:not(.intake-choice) {
+  display: grid;
+  gap: 8px;
+  font-size: 13px;
+  color: #263b30;
+}
+.intake-section > label {
+  margin-top: 16px;
+}
+.research-intake input:not([type='checkbox']),
+.research-intake select,
+.research-intake textarea {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 1px solid #dbe3de;
+  border-radius: 9px;
+  background: white;
+  color: #17211d;
+  font: inherit;
+  font-size: 14px;
+}
+.research-intake input:focus-visible,
+.research-intake select:focus-visible,
+.research-intake textarea:focus-visible {
+  outline: 2px solid #0c5b3d;
+  outline-offset: 2px;
+}
+.intake-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.intake-choice {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  padding: 9px 12px;
+  border: 1px solid #e0e6e2;
+  border-radius: 9px;
+  font-size: 13px;
+  cursor: pointer;
+  transition:
+    transform 150ms ease,
+    opacity 150ms ease;
+}
+.intake-choice.selected {
+  border-color: #7aa78e;
+  background: #eef7f2;
+  color: #0c5b3d;
+}
+.intake-choice:has(input:disabled):not(.selected) {
+  opacity: 0.5;
+  cursor: default;
+}
+.intake-choice input {
+  accent-color: #0c5b3d;
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+.intake-choice:active {
+  transform: scale(0.98);
+}
+.intake-subject {
+  font-size: 11px;
+  white-space: nowrap;
+}
+.intake-help {
+  margin: 8px 0 12px;
+}
+.intake-add {
+  display: flex;
+  gap: 8px;
+  margin-top: 14px;
+}
+.intake-add button {
+  flex-shrink: 0;
+}
+.intake-extra textarea {
+  resize: vertical;
+}
+.intake-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 14px;
+  margin-top: 24px;
+}
+.intake-footer > span {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 12px;
+  color: #64716c;
+}
+.intake-footer .form-error {
+  flex-basis: 100%;
+}
+.intake-actions {
+  display: flex;
+  gap: 10px;
+}
+.research-intake button {
+  min-height: 44px;
+  transition:
+    transform 150ms ease,
+    opacity 150ms ease;
+}
+.research-intake button:active {
+  transform: scale(0.97);
+}
+@keyframes intake-appear {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+@media (max-width: 600px) {
+  .research-intake {
+    padding: 20px 16px;
+  }
+  .intake-field-grid {
+    grid-template-columns: 1fr;
+  }
+  .research-intake input:not([type='checkbox']),
+  .research-intake select,
+  .research-intake textarea {
+    font-size: 16px;
+  }
+  .intake-footer,
+  .intake-actions {
+    align-items: stretch;
+    flex-direction: column;
+    width: 100%;
+  }
+  .intake-choice {
+    flex-grow: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .research-intake,
+  .research-intake * {
+    animation: none !important;
+    transition: none !important;
+  }
+}

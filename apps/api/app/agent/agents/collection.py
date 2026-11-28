@@ -3,10 +3,12 @@ from datetime import UTC, datetime
 from uuid import UUID, uuid5
 
 from app.agent.agents.prompts import COLLECTOR, NORMALIZER, PLANNER, PROMPT_VERSION
-from app.agent.agents.queries import coverage_searches, rewrite_empty_query
+from app.agent.agents.queries import coverage_searches, search_direction_key
 from app.agent.runtime.context import NodeContext
 from app.agent.runtime.contracts import CollectionPlan, NormalizedBundle, ResearchPlan, SearchTask
 from app.agent.runtime.state import ResearchState
+from app.domain.research_brief import ResearchBrief
+from app.infrastructure.database.events import ToolCall
 from app.infrastructure.database.knowledge import (
     CompetitorProfile,
     ResearchPlanRecord,
@@ -24,6 +26,18 @@ class CollectionNodes:
         run = await self.c.store.run()
         request = run.request_json or {}
         scenario = next(d for d in self.c.definitions.values() if d["kind"] == "scenario")
+        if request.get("research_brief") is not None:
+            brief = ResearchBrief.model_validate(request["research_brief"])
+            subject_label = "目标产品" if brief.scope_type == "product" else "研究主题"
+            plan = ResearchPlan(
+                competitor_names=brief.competitor_names,
+                scope=(
+                    f"{subject_label}：{brief.subject} · {brief.domain}；"
+                    f"重点：{'、'.join(brief.dimensions)}"
+                ),
+            ).model_dump(mode="json")
+            plan_id = await self.c.store.save_plan({**plan, "request": request})
+            return {"plan_id": str(plan_id), "status": "running"}
         try:
             plan = await self.c.call(
                 "planner",
@@ -35,6 +49,8 @@ class CollectionNodes:
         except ProviderError:
             # No trustworthy scope means there is no valid collection task to execute.
             raise
+        if plan.get("intent") == "greeting":
+            return {"assistant_reply": plan["reply"], "status": "completed"}
         plan_id = await self.c.store.save_plan({**plan, "request": request})
         return {"plan_id": str(plan_id), "status": "running"}
 
@@ -54,6 +70,22 @@ class CollectionNodes:
         scenario = next(d for d in self.c.definitions.values() if d["kind"] == "scenario")
         previous = state.get("review_result") or {}
         as_of = datetime.now(UTC).date()
+        mode = (plan.get("request") or {}).get("mode", "standard")
+        raw_brief = (plan.get("request") or {}).get("research_brief")
+        brief = ResearchBrief.model_validate(raw_brief) if raw_brief is not None else None
+        attempted = {call.idempotency_key for call in await self.c.store.rows(ToolCall)}
+        remaining = [
+            task
+            for task in coverage_searches(
+                plan["competitor_names"], None, mode, scenario["id"], as_of, brief=brief
+            )
+            if search_direction_key(task) not in attempted
+        ]
+        if not remaining:
+            evidence = await self.c.store.evidence()
+            if not evidence:
+                raise ProviderError("collection_unavailable")
+            return {"evidence_ids": [e["id"] for e in evidence]}
         try:
             raw = await self.c.call(
                 "collector",
@@ -62,6 +94,15 @@ class CollectionNodes:
                     "plan": plan,
                     "repair": previous.get("issues", []),
                     "as_of_utc": as_of.isoformat(),
+                    "search_policy": {
+                        "max_per_product_direction": 1,
+                        "retry_empty_results": False,
+                        "remaining_core_directions": [
+                            {"competitor_name": t.competitor_name, "category": t.category}
+                            for t in remaining
+                        ],
+                        "allow_market": mode != "quick",
+                    },
                 },
                 CollectionPlan,
                 version="collector-" + PROMPT_VERSION,
@@ -70,44 +111,28 @@ class CollectionNodes:
         except ProviderError:
             # Query planning is optional; trusted scope still allows bounded real searches.
             collection = None
-        mode = (plan.get("request") or {}).get("mode", "standard")
-        searches = coverage_searches(
-            plan["competitor_names"], collection, mode, scenario["id"], as_of
-        )
+        searches = [
+            task
+            for task in coverage_searches(
+                plan["competitor_names"], collection, mode, scenario["id"], as_of, brief=brief
+            )
+            if search_direction_key(task) not in attempted
+        ]
         gate = asyncio.Semaphore(3)
 
         async def collect(task: SearchTask) -> None:
             async with gate:
                 try:
                     pages = await self.c.tool(
-                        "deepseek_search", {"query": task.query, "count": 5}, scenario["id"]
+                        "deepseek_search",
+                        {"query": task.query, "count": 5},
+                        scenario["id"],
+                        idempotency_key=search_direction_key(task),
                     )
                     for page in pages:
                         await self.c.store.save_source(
                             {**page, "competitor_name": task.competitor_name}, task.category
                         )
-                    # Empty/irrelevant summaries get one broader rewrite, never infinite
-                    # retries. Provider errors (especially rate limits) are not retried here.
-                    usable_count = sum(
-                        p.get("excerpt", "").strip()
-                        and (
-                            p.get("search_result") is None
-                            or (p["search_result"].get("rerank_score") or 0) >= 1.5
-                        )
-                        for p in pages
-                    )
-                    rewrite = rewrite_empty_query(task, scenario["id"], as_of)
-                    native = any(p.get("search_result") is not None for p in pages)
-                    # A single review hit may only be a secondary article. Broaden once.
-                    target = 2 if task.category == "review" and native else 1
-                    if usable_count < target and rewrite:
-                        pages = await self.c.tool(
-                            "deepseek_search", {"query": rewrite, "count": 5}, scenario["id"]
-                        )
-                        for page in pages:
-                            await self.c.store.save_source(
-                                {**page, "competitor_name": task.competitor_name}, task.category
-                            )
                 except ProviderError:
                     return
 

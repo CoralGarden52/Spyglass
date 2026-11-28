@@ -97,7 +97,7 @@ async def test_roles_have_distinct_budgets_and_explicit_override_wins() -> None:
                 role="analyst", instructions="JSON", context={}, output_schema={}, max_tokens=4500
             )
         )
-    assert budgets == [2000, 6000, 3000, 4500]
+    assert budgets == [2000, 6000, 8000, 4500]
 
 
 async def test_environment_budget_is_used_in_provider_payload(

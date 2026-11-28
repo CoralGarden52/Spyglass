@@ -1,4 +1,5 @@
 import { motion } from 'framer-motion';
+import { ContentPlaceholder } from '../components/ContentPlaceholder';
 import { useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from 'react-router';
@@ -10,59 +11,62 @@ import {
   ChevronRight,
   ClipboardList,
   Clock3,
+  Compass,
   FileText,
   Globe,
   ListChecks,
   MessageSquare,
-  Paperclip,
   PieChart,
-  PlusCircle,
   Sparkles,
   Sun,
-  Tag,
   Zap,
 } from 'lucide-react';
 import { WorkbenchSkills } from '../features/skills/WorkbenchSkills';
-import { HealthStatus } from '../features/health/HealthStatus';
 import { useWorkbench } from '../stores/workbench';
 import { fetchReadiness } from '../services/health';
 import { launchResearch, newLaunchAttempt, type LaunchAttempt } from '../services/launch';
+import { useWorkspaceSummary } from '../features/workspace/useWorkspaceSummary';
+import { WorkspaceStats } from '../features/workspace/WorkspaceStats';
+import { totalCounts } from '../features/workspace/presentation';
+import { useResearchIntake } from '../features/research/useResearchIntake';
+import { ResearchIntakeDialog } from '../features/research/ResearchIntakeDialog';
+import type { RunInput } from '../services/runs';
 
 const templates = [
   {
-    title: '竞品深度分析',
-    description: '从产品、市场、用户、商业化等维度进行系统性对比分析',
+    title: '竞品发现',
+    description: '识别直接、间接与替代竞品，筛选值得深度研究的竞品池',
     icon: ClipboardList,
     prompt:
-      '研究[产品名称 A]、[产品名称 B]的产品定位、核心功能、定价策略和公开用户评价，生成带可核验来源的竞品分析报告。',
+      '围绕【目标产品/目标业务/目标赛道】开展竞品发现与竞争格局调研，重点识别与其目标用户、核心需求、使用场景、产品能力或商业模式存在直接竞争、间接竞争或替代关系的产品。请分别整理主要竞品、潜在竞品和新兴产品，说明各产品的市场定位、目标用户、核心能力、主要差异以及竞争关系，并结合产品热度、市场影响力、增长趋势和近期动态，筛选出最值得重点研究的【1-5】个竞品，形成后续深度分析的竞品池。',
   },
   {
-    title: '功能对标分析',
-    description: '围绕核心功能与体验，对竞品进行结构化对标分析',
+    title: '产品对标',
+    description: '横向比较产品能力与体验，识别领先优势、差距及补齐方向',
     icon: ListChecks,
     prompt:
-      '比较[产品名称 A]、[产品名称 B]的核心功能与用户体验，基于可定位来源分析差异和资料不足。',
+      '针对【目标产品】与所选竞品开展系统化产品对标，从产品定位、目标用户、核心场景、功能体系、关键工作流程、交互体验、技术能力、平台生态和扩展能力等维度进行横向比较。重点分析各竞品的核心功能覆盖情况、差异化能力、产品优势与明显短板，并区分基础能力、特色能力和壁垒能力，最终总结【目标产品】当前处于领先、持平或落后的能力，以及最值得借鉴和补齐的产品方向。',
   },
   {
-    title: '市场格局分析',
-    description: '分析市场规模、竞争格局与发展趋势，识别关键机会点',
+    title: '市场洞察',
+    description: '分析市场格局、需求变化与增长趋势，判断竞争焦点和机会窗口',
     icon: PieChart,
     prompt:
-      '研究[目标行业]中[产品名称 A]、[产品名称 B]的定位和竞争差异。没有可靠来源的市场规模或份额请明确标注未知。',
+      '围绕【目标行业/细分赛道】分析当前市场发展情况，重点研究市场规模、发展阶段、增长趋势、主要参与者、竞争集中度、技术变化、用户需求变化及未来发展方向。识别当前市场中已经形成共识的产品能力、正在快速增长的新需求、尚未被充分满足的细分场景以及潜在市场机会，并结合主要竞争者近期产品更新、融资、合作、用户增长或战略调整，判断该市场未来【1–3年】可能出现的主要竞争焦点和机会窗口。',
   },
   {
-    title: '定价策略分析',
-    description: '对比竞品定价体系与商业化模式，评估价格策略与市场定位',
-    icon: Tag,
+    title: '产品战略',
+    description: '综合竞争优势与能力缺口，制定优先投入方向和长期壁垒策略',
+    icon: Compass,
     prompt:
-      '对比[产品名称 A]、[产品名称 B]的公开定价、计费周期、币种、套餐限制与适用用户，注明采集时间及官方来源。',
+      '基于【目标产品/目标业务】当前定位，对所在市场、主要竞品、用户需求、产品能力和商业模式进行综合分析，判断产品当前最主要的竞争优势、能力缺口和发展机会。重点寻找可以建立差异化的目标用户、细分场景、核心功能、技术能力、服务模式或商业模式，并分析哪些方向已经高度同质化、哪些方向仍存在竞争空白，最终提出未来【6–12个月】可优先投入的产品方向，包括重点建设能力、应避免的竞争区域以及能够形成长期竞争壁垒的战略建议。',
   },
 ];
 
 export function Workbench() {
   const store = useWorkbench();
   const { draft, setDraft, mode, setMode } = store;
-  const hasTemplateFields = /\[(产品名称[^\]]*|目标行业)\]/.test(draft);
+  const hasTemplateFields = /\[(产品名称[^\]]*|目标行业)\]|【目标[^】]*】/.test(draft);
   const attempt = useRef<LaunchAttempt | null>(null);
   const [locked, setLocked] = useState(false);
   const [savedThreadId, setSavedThreadId] = useState<string>();
@@ -78,14 +82,7 @@ export function Workbench() {
     readiness.data.providers.deepseek === 'configured' &&
     readiness.data.providers.deepseek_search === 'configured';
   const launch = useMutation({
-    mutationFn: () => {
-      const input = {
-        user_message: draft.trim(),
-        mode,
-        scenario_skill_id: store.scenarioSkillId,
-        advanced_skill_ids: store.advancedSelection === 'manual' ? store.advancedSkillIds : [],
-        advanced_skill_selection: store.advancedSelection,
-      };
+    mutationFn: (input: RunInput) => {
       if (!attempt.current) attempt.current = newLaunchAttempt(input);
       else if (!locked) {
         attempt.current.input = input;
@@ -102,16 +99,31 @@ export function Workbench() {
       navigate(`/threads/${threadId}`);
     },
   });
+  const intake = useResearchIntake((input) => launch.mutate(input));
+  const preparing = intake.isPending || launch.isPending;
+  const canBegin = Boolean(draft.trim()) && !hasTemplateFields && available && !preparing;
+  function begin() {
+    if (launch.error && attempt.current) launch.mutate(attempt.current.input);
+    else
+      intake.start({
+        user_message: draft.trim(),
+        mode,
+        scenario_skill_id: store.scenarioSkillId,
+        advanced_skill_ids: store.advancedSelection === 'manual' ? store.advancedSkillIds : [],
+        advanced_skill_selection: store.advancedSelection,
+      });
+  }
   const { data: identity } = useIdentity();
   const recent = useQuery({
     queryKey: ['projects', 'recent'],
     queryFn: () => listProjects(),
     retry: false,
   });
+  const summary = useWorkspaceSummary();
   return (
     <motion.main
       className="workbench"
-      initial={{ opacity: 0, y: 8 }}
+      initial={false}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.35 }}
     >
@@ -120,7 +132,6 @@ export function Workbench() {
           <Sun size={40} strokeWidth={1.8} />
           你好，{identity?.user.display_name}
         </h1>
-        <p>你的 AI 竞品分析工作台 — 让调研、比较、验证与报告生成一体完成</p>
       </section>
       <section className="composer" aria-label="新建研究">
         <label className="sr-only" htmlFor="research-input">
@@ -130,7 +141,14 @@ export function Workbench() {
           id="research-input"
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
-          disabled={launch.isPending || locked}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              if (canBegin) begin();
+            }
+          }}
+          enterKeyHint="send"
+          disabled={preparing || locked}
           maxLength={8000}
           placeholder="输入产品名称、所属行业和研究目标，对比产品能力、定价与用户口碑"
         />
@@ -148,7 +166,7 @@ export function Workbench() {
                 className={mode === id ? 'mode-button selected' : 'mode-button'}
                 aria-pressed={mode === id}
                 onClick={() => setMode(id)}
-                disabled={launch.isPending || locked}
+                disabled={preparing || locked}
               >
                 <Icon size={17} />
                 {label}
@@ -156,46 +174,39 @@ export function Workbench() {
             ))}
           </div>
           <div className="composer-actions">
-            <button className="outline-button" disabled title="竞品管理将在后续切片开放">
-              <PlusCircle size={16} />
-              添加竞品
-            </button>
-            <button
-              className="icon-button"
-              disabled
-              title="文件上传将在后续切片开放"
-              aria-label="上传文件（尚未开放）"
-            >
-              <Paperclip size={18} />
-            </button>
-            <span className="search-status">
-              <Globe size={16} />
-              公开来源检索
-            </span>
             <button
               className="primary-button"
-              disabled={!draft.trim() || hasTemplateFields || !available || launch.isPending}
-              onClick={() => launch.mutate()}
+              disabled={!canBegin}
+              onClick={begin}
               aria-describedby="research-disabled"
             >
-              {launch.isPending ? '正在创建研究…' : launch.error ? '重试开始分析' : '开始分析'}{' '}
+              {intake.isPending
+                ? '正在识别研究范围…'
+                : launch.isPending
+                  ? '正在创建研究…'
+                  : launch.error
+                    ? '重试开始分析'
+                    : '开始分析'}{' '}
               <ArrowRight size={18} />
             </button>
           </div>
         </div>
-        <p id="research-disabled" className="composer-note">
-          {hasTemplateFields
-            ? '请将模板中的产品名称和行业替换为本次研究目标后，再开始分析。'
-            : readiness.isPending
-              ? '正在检查研究服务…'
-              : !available
-                ? '研究服务未就绪或 DeepSeek 模型/搜索未配置，请检查系统连接后重试。'
-                : '使用公开来源与已选技能开始真实研究；未找到的事实将标记证据不足。'}
-        </p>
+        {(hasTemplateFields || (!readiness.isPending && !available)) && (
+          <p id="research-disabled" className="composer-note">
+            {hasTemplateFields
+              ? '请将模板中的目标产品、业务或赛道替换为本次研究对象后，再开始分析。'
+              : '研究服务未就绪或 DeepSeek 模型/搜索未配置，请检查服务配置后重试。'}
+          </p>
+        )}
         {launch.error && (
           <div role="alert" className="form-error">
             {launch.error.message}。已保留配置和创建记录，重试将使用同一幂等请求。
           </div>
+        )}
+        {intake.error && (
+          <p role="alert" className="form-error">
+            {intake.error.message}
+          </p>
         )}
         {launch.error && (
           <button
@@ -213,7 +224,7 @@ export function Workbench() {
           </button>
         )}
       </section>
-      <fieldset className="workbench-skills-fieldset" disabled={launch.isPending || locked}>
+      <fieldset className="workbench-skills-fieldset" disabled={preparing || locked}>
         <WorkbenchSkills />
       </fieldset>
       <section className="template-section">
@@ -221,7 +232,6 @@ export function Workbench() {
           <div className="section-title">
             <ClipboardList size={23} />
             <h2>推荐模板</h2>
-            <p>从一个清晰的问题开始，构建可溯源的分析。</p>
           </div>
         </div>
         <div className="template-grid">
@@ -234,7 +244,7 @@ export function Workbench() {
                 setDraft(prompt);
                 document.querySelector<HTMLTextAreaElement>('#research-input')?.focus();
               }}
-              disabled={launch.isPending || locked}
+              disabled={preparing || locked}
             >
               <span className="tile-icon green">
                 <Icon size={26} />
@@ -255,12 +265,12 @@ export function Workbench() {
               <Clock3 size={21} />
               <h2>最近调研</h2>
             </div>
-            <span className="muted">从你的第一个问题开始</span>
+            <Link className="text-button" to="/research">
+              查看全部
+            </Link>
           </div>
           {recent.isPending ? (
-            <p role="status" className="muted">
-              正在加载最近调研…
-            </p>
+            <ContentPlaceholder />
           ) : recent.error ? (
             <div role="alert">
               <p className="muted">最近调研加载失败</p>
@@ -296,11 +306,44 @@ export function Workbench() {
             </div>
           )}
         </section>
-        <HealthStatus />
+        <div className="workbench-overview">
+          <section className="center-panel">
+            <h3>工作空间概览</h3>
+            <WorkspaceStats
+              items={[
+                {
+                  label: '累计调研',
+                  value: totalCounts(summary.data?.project_counts),
+                  icon: ClipboardList,
+                },
+                { label: '有效情报', value: summary.data?.intelligence_count, icon: Globe },
+                {
+                  label: '已生成报告',
+                  value: totalCounts(summary.data?.report_counts),
+                  icon: FileText,
+                },
+                {
+                  label: '近 7 天新增调研',
+                  value: summary.data?.recent_project_count,
+                  icon: BarChart3,
+                },
+              ]}
+            />
+            {summary.error && (
+              <button className="text-button" onClick={() => void summary.refetch()}>
+                重试加载统计
+              </button>
+            )}
+          </section>
+        </div>
       </div>
-      <footer className="workbench-footer">
-        Spyglass · 真实来源，清晰判断 <span>个人工作空间 · 无演示业务数据</span>
-      </footer>
+      {intake.draft && (
+        <ResearchIntakeDialog
+          response={intake.draft.response}
+          onConfirm={intake.confirm}
+          onClose={intake.close}
+        />
+      )}
     </motion.main>
   );
 }

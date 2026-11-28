@@ -47,7 +47,7 @@ def test_registry_exposes_thirteen_validated_skills(api_client: TestClient) -> N
         kind: sum(row["kind"] == kind for row in rows) for kind in ["scenario", "core", "advanced"]
     } == {"scenario": 6, "core": 4, "advanced": 3}
     detail = api_client.get("/api/v1/skills/user_sentiment").json()["data"]
-    assert detail["version"] == "0.1.0"
+    assert detail["version"] == "0.5.0"
     assert len(detail["manifest_checksum"]) == 64
     assert "mixed" in detail["instructions"]
     assert detail["output_json_schema"]["properties"]

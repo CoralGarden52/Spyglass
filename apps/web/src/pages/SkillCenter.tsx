@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { ContentPlaceholder } from '../components/ContentPlaceholder';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from 'react-router';
 import { motion } from 'framer-motion';
@@ -42,19 +43,11 @@ export function SkillCenter() {
       `${s.name} ${s.id} ${s.description}`.toLowerCase().includes(search.trim().toLowerCase()),
   );
   return (
-    <motion.main
-      className="skills-page"
-      initial={{ opacity: 0, y: 8 }}
-      animate={{ opacity: 1, y: 0 }}
-    >
+    <motion.main className="skills-page" initial={false} animate={{ opacity: 1, y: 0 }}>
       <div className="page-heading">
         <div>
           <h1>技能中心</h1>
-          <p>为竞品研究配置专业能力，从场景到洞察构建完整分析。</p>
         </div>
-        <button className="outline-button" disabled title="自定义技能创建尚未开放">
-          创建技能（尚未开放）
-        </button>
       </div>
       <div className="skill-stats">
         {(['all', 'scenario', 'core', 'advanced'] as const).map((k) => (
@@ -66,15 +59,6 @@ export function SkillCenter() {
                 ? '—'
                 : rows.filter((s) => k === 'all' || s.kind === k).length}
             </strong>
-            <small>
-              {k === 'all'
-                ? '来自实际注册清单'
-                : k === 'core'
-                  ? '每次研究自动包含'
-                  : k === 'scenario'
-                    ? '每次研究选择一个'
-                    : '按需组合分析'}
-            </small>
           </div>
         ))}
       </div>
@@ -103,7 +87,7 @@ export function SkillCenter() {
           </label>
         </div>
         {query.isPending ? (
-          <p role="status">正在加载技能…</p>
+          <ContentPlaceholder />
         ) : query.error ? (
           <div role="alert">
             技能加载失败：{query.error.message}{' '}
@@ -122,13 +106,6 @@ export function SkillCenter() {
                   <div className="skill-group-heading">
                     <Shapes size={23} />
                     <h2>{kinds[k]}</h2>
-                    <p>
-                      {k === 'scenario'
-                        ? '基于不同业务场景，提供专属分析框架与数据来源。'
-                        : k === 'core'
-                          ? '四项基础分析，每次研究由后端强制包含。'
-                          : '扩展研究深度，在工作台手动或按清单规则组合。'}
-                    </p>
                     <span>{filtered.filter((s) => s.kind === k).length} 项</span>
                   </div>
                   <div className="skill-card-grid">
@@ -148,7 +125,6 @@ export function SkillCenter() {
                             <small>v{s.version}</small>
                           </h2>
                           <p>{s.description}</p>
-                          <code>{s.id}</code>
                           <div className="dimension-tags">
                             {s.dimensions.map((d) => (
                               <span key={d}>{d}</span>
@@ -168,9 +144,6 @@ export function SkillCenter() {
           </div>
         )}
       </div>
-      <p className="skills-note">
-        场景在工作台单选，四项基础分析始终必选。此处管理工作空间配置；研究执行将在后续切片接入。
-      </p>
     </motion.main>
   );
 }
@@ -179,17 +152,13 @@ export function SkillDetails() {
   const { id = '' } = useParams();
   const query = useQuery({ queryKey: ['skills', id], queryFn: () => getSkill(id), retry: false });
   return (
-    <motion.main
-      className="skills-page"
-      initial={{ opacity: 0, y: 8 }}
-      animate={{ opacity: 1, y: 0 }}
-    >
+    <motion.main className="skills-page" initial={false} animate={{ opacity: 1, y: 0 }}>
       <Link className="text-button" to="/skills">
         <ArrowLeft size={16} />
         返回技能中心
       </Link>
       {query.isPending ? (
-        <p role="status">正在加载技能详情…</p>
+        <ContentPlaceholder />
       ) : query.error ? (
         <div role="alert">
           <h1>技能无法加载</h1>

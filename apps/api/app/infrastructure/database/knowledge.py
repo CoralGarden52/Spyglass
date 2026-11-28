@@ -146,6 +146,7 @@ class ReportVersion(RunEntity):
     report_id: Mapped[UUID] = mapped_column()
     version: Mapped[int] = mapped_column()
     content_json: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    document_json: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     __table_args__ = (
         *run_constraints(),
         UniqueConstraint("tenant_id", "report_id", "version", name="uq_report_version"),
@@ -156,6 +157,8 @@ class ReportVersion(RunEntity):
 class RuntimeCall(RunEntity):
     __tablename__ = "runtime_calls"
     kind: Mapped[str] = mapped_column(String(16))
+    step_id: Mapped[UUID | None] = mapped_column()
+    input_summary_json: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     name: Mapped[str] = mapped_column(String(80))
     prompt_version: Mapped[str | None] = mapped_column(String(80))
     input_hash: Mapped[str] = mapped_column(String(64))
@@ -166,7 +169,14 @@ class RuntimeCall(RunEntity):
     error_code: Mapped[str | None] = mapped_column(String(80))
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     ended_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    __table_args__ = run_constraints()
+    __table_args__ = (
+        *run_constraints(),
+        ForeignKeyConstraint(
+            ["tenant_id", "run_id", "step_id"],
+            ["run_steps.tenant_id", "run_steps.run_id", "run_steps.id"],
+            name="fk_runtime_calls_step",
+        ),
+    )
 
 
 class QualityReview(RunEntity):

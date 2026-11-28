@@ -6,6 +6,7 @@ from jsonschema import Draft202012Validator, FormatChecker, ValidationError
 from pydantic import BaseModel
 from pydantic import ValidationError as ModelValidationError
 
+from app.agent.agents.prompts import BRIEF_POLICY, WRITING_STYLE
 from app.agent.runtime.contracts import ModelInput, ModelProvider, Role
 from app.agent.runtime.evidence_context import evidence_context
 from app.agent.skills.contracts import SCHEMAS
@@ -21,8 +22,11 @@ class NodeContext:
         model: ModelProvider,
         tools: ToolRegistry,
         definitions: dict[str, dict[str, Any]],
+        research_brief: dict[str, Any] | None = None,
     ):
         self.store, self.model, self.tools, self.definitions = store, model, tools, definitions
+        self.research_brief = research_brief
+        self.resuming = False
 
     async def call(
         self,
@@ -33,6 +37,9 @@ class NodeContext:
         version: str = "research-v1",
     ) -> dict[str, Any]:
         context = {"as_of_utc": datetime.now(UTC).date().isoformat(), **context}
+        if self.research_brief is not None:
+            context = {**context, "research_brief": self.research_brief}
+            instructions += "\n" + BRIEF_POLICY
         if isinstance(context.get("untrusted_evidence"), list):
             context = {
                 **context,
@@ -45,7 +52,7 @@ class NodeContext:
             reply = await self.model.generate(
                 ModelInput(
                     role=role,
-                    instructions=instructions,
+                    instructions=instructions + "\n" + WRITING_STYLE,
                     context=context,
                     output_schema=document,
                     prompt_version=version,
@@ -67,6 +74,14 @@ class NodeContext:
             path = (
                 exc.json_path if isinstance(exc, ValidationError) else str(exc.errors()[0]["loc"])
             )
+            if (
+                isinstance(exc, ValidationError)
+                and exc.validator == "additionalProperties"
+                and isinstance(exc.instance, dict)
+                and isinstance(exc.schema, dict)
+            ):
+                extra = set(exc.instance) - set(exc.schema.get("properties", {}))
+                path += ".extra_" + "_".join(sorted(extra))
             error = "schema_error:" + re.sub(r"[^A-Za-z0-9_.$\[\]]", "_", path)[:65]
             raise ProviderError(error) from None
         except ProviderError as exc:
@@ -83,6 +98,15 @@ class NodeContext:
                 name=role,
                 prompt_version=version,
                 input_hash=digest(context),
+                input_summary_json={
+                    "output_schema": document.get("title"),
+                    "context_fields": list(context),
+                    "item_counts": {
+                        key: len(value)
+                        for key, value in context.items()
+                        if isinstance(value, (list, dict))
+                    },
+                },
                 output_hash=output_hash,
                 model=model,
                 usage_json=usage,
@@ -92,10 +116,19 @@ class NodeContext:
                 ended_at=datetime.now(UTC),
             )
 
-    async def tool(self, name: str, args: dict[str, Any], skill_id: str) -> list[dict[str, Any]]:
+    async def tool(
+        self,
+        name: str,
+        args: dict[str, Any],
+        skill_id: str,
+        *,
+        idempotency_key: str | None = None,
+    ) -> list[dict[str, Any]]:
         started = datetime.now(UTC)
         result, error = None, None
-        call_id = await self.store.events.start_tool(name, args)
+        call_id = await self.store.events.start_tool(name, args, idempotency_key=idempotency_key)
+        if call_id is None:
+            return []
         try:
             result = await self.tools.execute(
                 name,

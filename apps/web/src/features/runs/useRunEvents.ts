@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError } from '../../services/client';
 import { listRunEvents, streamRunEvents, type RunEvent } from '../../services/runs';
-import { EventCursor, terminalEvent } from './events';
+import { EventCursor, mergeRunEvents, terminalEvent } from './events';
 
 type Connection = {
   runId: string;
@@ -13,7 +13,10 @@ export function useRunEvents(runId: string | undefined, isActive: boolean, recon
   const client = useQueryClient();
   const query = useQuery({
     queryKey: ['run-events', runId],
-    queryFn: () => listRunEvents(runId!),
+    queryFn: async () => {
+      const history = await listRunEvents(runId!);
+      return mergeRunEvents(history, client.getQueryData<RunEvent[]>(['run-events', runId]) ?? []);
+    },
     enabled: !!runId,
     retry: false,
   });
@@ -35,11 +38,11 @@ export function useRunEvents(runId: string | undefined, isActive: boolean, recon
           if (controller.signal.aborted) return;
           const event = cursor.accept(value);
           if (!event) return;
+          if (event.type === 'run.resumed' || event.type === 'run.started') terminal = false;
           setConnection({ runId, status: 'connected' });
-          client.setQueryData<RunEvent[]>(['run-events', runId], (previous = []) => [
-            ...previous,
-            event,
-          ]);
+          client.setQueryData<RunEvent[]>(['run-events', runId], (previous = []) =>
+            mergeRunEvents(previous, [event]),
+          );
           if (event.type.startsWith('run.') || event.type === 'report.updated') {
             void client.invalidateQueries({ queryKey: ['run', runId] });
             void client.invalidateQueries({ queryKey: ['thread-runs', event.thread_id] });
@@ -49,6 +52,14 @@ export function useRunEvents(runId: string | undefined, isActive: boolean, recon
             void client.invalidateQueries({ queryKey: ['report'] });
             void client.invalidateQueries({ queryKey: ['project-reports'] });
             void client.invalidateQueries({ queryKey: ['projects'] });
+            void client.invalidateQueries({ queryKey: ['reports'] });
+            void client.invalidateQueries({ queryKey: ['competitors'] });
+            void client.invalidateQueries({ queryKey: ['competitor'] });
+            void client.invalidateQueries({ queryKey: ['workspace-summary'] });
+            void client.invalidateQueries({ queryKey: ['intelligence'] });
+            void client.invalidateQueries({ queryKey: ['traces'] });
+            void client.invalidateQueries({ queryKey: ['trace', runId] });
+            void client.invalidateQueries({ queryKey: ['run-resume', runId] });
           }
           if (terminalEvent(event.type)) {
             terminal = true;

@@ -1,9 +1,9 @@
 import { describe, expect, test } from 'vitest';
-import { EventCursor, SSEDecoder } from './events';
+import { EventCursor, mergeRunEvents, SSEDecoder } from './events';
 
 const event = (seq: number, runId = 'run-a', id = `event-${seq}`) => ({
   event_id: id,
-  schema_version: 1,
+  schema_version: 1 as const,
   seq,
   run_id: runId,
   thread_id: 'thread-a',
@@ -13,6 +13,17 @@ const event = (seq: number, runId = 'run-a', id = `event-${seq}`) => ({
 });
 
 describe('persistent run event adapter', () => {
+  test('merges overlapping history and live events once, retaining newer streamed events', () => {
+    const cached = [event(1), event(2), event(3)];
+    const staleHistory = [event(1), event(2)];
+    expect(mergeRunEvents(staleHistory, cached)).toEqual(cached);
+    expect(mergeRunEvents(cached, [event(2), event(3), event(4)])).toEqual([
+      event(1),
+      event(2),
+      event(3),
+      event(4),
+    ]);
+  });
   test('decodes split CRLF frames, ignores heartbeats and preserves multiline data', () => {
     const decoder = new SSEDecoder();
     expect(

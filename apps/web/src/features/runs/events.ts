@@ -1,6 +1,13 @@
 import type { RunEvent } from '../../services/runs';
 
 export type SSEFrame = { id: string; event: string; data: string };
+
+/** History refreshes and the live stream may contain the same persisted events. */
+export function mergeRunEvents(previous: RunEvent[], incoming: RunEvent[]): RunEvent[] {
+  const events = new Map(previous.map((event) => [event.event_id, event]));
+  for (const event of incoming) events.set(event.event_id, event);
+  return [...events.values()].sort((a, b) => a.seq - b.seq);
+}
 /** Incremental SSE framing; heartbeat comments never become business events. */
 export class SSEDecoder {
   private buffer = '';

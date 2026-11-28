@@ -46,4 +46,5 @@ def test_method_not_allowed_preserves_required_allow_header() -> None:
         response = client.post("/api/v1/health/live")
     assert response.status_code == 405
     assert response.json()["error"]["code"] == "method_not_allowed"
+    assert response.json()["error"]["message"] == "当前服务不支持此操作，请刷新页面后重试"
     assert response.headers.get("allow") == "GET"

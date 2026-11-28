@@ -1,42 +1,42 @@
 schema_version: 1
 id: ecommerce
 name: 电商行业
-description: 比较平台商家生态、交易体验、履约物流、佣金与服务差异。
-version: 0.1.1
+description: 按买家、商家及平台角色分析商品发现、结算、履约、售后与经营工具，在相同订单条件下比较完整费用、现金流、渠道依赖和交易体验，明确适用品类与规模。
+version: 0.5.0
 kind: scenario
 entrypoint: SKILL.md
 applies_to:
-- planner
-- collector
-- analyst
+  - planner
+  - collector
+  - analyst
 requires: []
 allowed_tools:
-- deepseek_search
-- web_fetch
+  - deepseek_search
+  - web_fetch
 input_schema: ScenarioInput
 output_schema: ScenarioContext
 config_schema: ScenarioConfig
 dimensions:
-- 商家生态
-- 交易
-- 履约物流
-- 佣金
-- 平台服务
+  - 商家生态
+  - 交易
+  - 履约物流
+  - 佣金
+  - 平台服务
 source_priorities:
-- 平台商家规则
-- 官方费用与履约说明
-- 公开商家及买家评价
+  - 平台商家规则
+  - 官方费用与履约说明
+  - 公开商家及买家评价
 review_aspects:
-- 交易体验
-- 物流
-- 价格
-- 售后
-- 可靠性
+  - 交易体验
+  - 物流
+  - 价格
+  - 售后
+  - 可靠性
 recommended_advanced:
   quick: []
   standard:
-  - business_model
+    - business_model
   deep:
-  - market_landscape
-  - business_model
-  - strategic_recommendation
+    - market_landscape
+    - business_model
+    - strategic_recommendation

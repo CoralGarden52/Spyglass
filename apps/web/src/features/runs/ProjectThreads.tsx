@@ -1,10 +1,17 @@
 import { useRef } from 'react';
+import { ContentPlaceholder } from '../../components/ContentPlaceholder';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from 'react-router';
 import { MessageSquare, Plus } from 'lucide-react';
 import { createThread, listThreads } from '../../services/runs';
 
-export function ProjectThreads({ projectId }: { projectId: string }) {
+export function ProjectThreads({
+  projectId,
+  archived = false,
+}: {
+  projectId: string;
+  archived?: boolean;
+}) {
   const query = useQuery({
     queryKey: ['project-threads', projectId],
     queryFn: () => listThreads(projectId),
@@ -28,7 +35,12 @@ export function ProjectThreads({ projectId }: { projectId: string }) {
           <MessageSquare size={21} />
           <h2>研究会话</h2>
         </div>
-        <button className="soft-button" disabled={create.isPending} onClick={() => create.mutate()}>
+        <button
+          className="soft-button"
+          disabled={create.isPending || archived}
+          title={archived ? '项目已归档，历史会话仍可查看' : undefined}
+          onClick={() => create.mutate()}
+        >
           <Plus size={16} />
           {create.isPending ? '正在创建…' : '新建研究会话'}
         </button>
@@ -39,7 +51,7 @@ export function ProjectThreads({ projectId }: { projectId: string }) {
         </p>
       )}
       {query.isPending ? (
-        <p role="status">正在读取会话…</p>
+        <ContentPlaceholder />
       ) : query.error ? (
         <p className="form-error" role="alert">
           {query.error.message}

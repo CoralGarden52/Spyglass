@@ -11,7 +11,8 @@ from sqlalchemy.engine import make_url
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "apps/api"))
 sys.path.insert(0, str(ROOT / "apps/api/tests"))
-from runtime_fixtures import ControlledModel, ControlledTools  # noqa: E402
+from runtime_fixtures import ControlledComparisonModel, ControlledModel, ControlledTools  # noqa: E402
+from sqlalchemy import select  # noqa: E402
 
 from app.agent.runtime.executor import ResearchRunner  # noqa: E402
 from app.application.auth import AuthService  # noqa: E402
@@ -20,6 +21,7 @@ from app.application.run_preparation import RunPreparation, RunRequest  # noqa: 
 from app.core.config import Settings  # noqa: E402
 from app.core.event_loop import database_event_loop  # noqa: E402
 from app.domain.schemas import ProjectInput, ThreadInput  # noqa: E402
+from app.infrastructure.database.knowledge import Report  # noqa: E402
 from app.main import create_app  # noqa: E402
 
 settings = Settings()
@@ -64,13 +66,37 @@ with TestClient(
             ControlledTools(),
         ).execute(context, prepared.run_id)
         assert state["status"] == "completed"
-        return str(project.data.id)
+        async with client.app.state.resources.sessions() as db:
+            comparison_run = await RunPreparation(db, context, client.app.state.skills).prepare(
+                thread.data.id,
+                RunRequest(
+                    user_message="Controlled fixture: compare Alpha and Beta",
+                    advanced_skill_ids=["strategic_recommendation"],
+                ),
+                str(uuid4()),
+            )
+        comparison = await ResearchRunner(
+            client.app.state.resources, settings, ControlledComparisonModel(), ControlledTools()
+        ).execute(context, comparison_run.run_id)
+        assert comparison["status"] == "completed"
+        async with client.app.state.resources.sessions() as db:
+            comparison_id = await db.scalar(
+                select(Report.id).where(Report.run_id == comparison_run.run_id)
+            )
+        return str(project.data.id), str(comparison_id)
 
-    project_id = client.portal.call(seed)
+    project_id, comparison_id = client.portal.call(seed)
 artifact = ROOT / ".artifacts/e2e-report-seed.json"
 artifact.parent.mkdir(exist_ok=True)
 artifact.write_text(
-    json.dumps({"email": email, "project_id": project_id, "kind": "isolated_synthetic_fixture"}),
+    json.dumps(
+        {
+            "email": email,
+            "project_id": project_id,
+            "comparison_id": comparison_id,
+            "kind": "isolated_synthetic_fixture",
+        }
+    ),
     "utf-8",
 )
 print("Created isolated synthetic report for browser assertions.")
