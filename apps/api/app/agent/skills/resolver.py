@@ -38,7 +38,7 @@ def resolve(
             else "manual"
         )
         reason = (
-            "系统强制包含四项基础分析"
+            "系统强制包含五项基础分析"
             if source == "required"
             else f"场景“{scenario.name}”与 {selection.mode} 模式的清单规则"
             if source == "auto"

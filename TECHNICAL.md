@@ -9,8 +9,8 @@
 - POST `/api/v1/research/intake` 使用认证、Origin/CSRF 和幂等键，调用既有 ModelProvider 生成研究方式、对象或主题、领域及最多六个实际比较产品。`scope_type=product` 只用于明确指定目标产品，`subject` 是必须入选的目标产品；`scope_type=domain` 用于领域或无主次的产品研究，`subject` 仅为主题，不强制进入产品名单，也不将首个推荐产品设为目标。历史缺省类型按 product 读取。复用 `workspace_commands` 持久化同租户、同用户的幂等响应；此阶段不创建 Project/Thread/Run，不调用搜索或分析。前端为该模型请求单独保留 75 秒等待时间，避免普通请求的 15 秒限制提前中断。供应商错误返回 503，无效范围返回 502，同键异请求返回 409。
 - 工作台与会话追加请求先展示相同的可编辑确认表单，可纠正研究方式。领域模式显示“研究主题”和可自由调整的产品名单；指定产品模式显示“研究对象”并保留目标产品。十项维度由后端 Literal 协议提供且默认全选，视角默认通用／综合，市场、人群和时间默认不限；服务端在保存 intake 响应前固定初始维度、范围和空白 extra，确认后的选择和用户补充不被重置。前端移除准确性下拉，历史 scope_accuracy 字段保持可读；对象/主题/领域仍可直接编辑。额外补充只显示占位提示，不接受模型生成的预填文字。用户可勾选或添加产品；完整产品名不按空格拆分。后端拒绝空名单、超过六个、重复名称，以及指定产品模式遗漏目标产品的名单。研究类型随 ResearchBrief 持久化并注入全部后续角色，领域模式只检索确认产品，以平级产品比较和行业结论为分析视角；不需要新增数据库迁移。
 - 确认后的 `ResearchBrief` 随 RunRequest 存入既有 `request_json`，RunView 返回该配置。Planner 使用确认名单直接建立研究计划，不重新调用模型挑选产品。旧调用方未提供 brief 时仍使用 Planner；系统提示词解释“某产品的竞品”需要发现同领域竞争者，最多六个对象，不再只提取点名产品。
-- NodeContext 向 Collector/Normalizer/Analyst/Writer/Reviewer 注入确认范围与统一执行规则；报告视角、重点、市场、人群和补充背景均进入实际模型输入。四项必选核心 Skills 保持不变。
-- coverage_searches 对每个确认产品保持既有单方向搜索预算，并在查询中包含领域、指定市场与人群。评论/市场查询按时效使用近 30 天、365 天或不加日期限制；不限时间会移除模型擅自添加的日期过滤。产品/定价查询保留无发布日期的现行官方页面。此功能是创建 Run 前的范围确认，不改变 LangGraph resume 协议，不需要新增数据库迁移。
+- NodeContext 向 Collector/Normalizer/Analyst/Writer/Reviewer 注入确认范围与统一执行规则；报告视角、重点、市场、人群和补充背景均进入实际模型输入。五项必选核心 Skills 始终执行。
+- coverage_searches 对每个确认产品执行第 18 节 S1 的模式预算，并在查询中包含领域、指定市场与人群。评论/市场查询按时效使用近 30 天、365 天或不加日期限制；不限时间会移除模型擅自添加的日期过滤。产品/定价查询保留无发布日期的现行官方页面。此功能是创建 Run 前的范围确认，不改变 LangGraph resume 协议，不需要新增数据库迁移。
 
 ### 商业研究写作治理（2026-11-26）
 
@@ -138,8 +138,8 @@ spyglass/
 ### 4.1 分类及强制规则
 
 - `scenario`：`general_analysis`、`ecommerce`、`internet_product`、`hardware_iot`、`ai_llm`、`finance`；一次运行**恰好一个**主场景，默认 general。
-- `core`：`product_capability`、`pricing_analysis`、`user_sentiment`、`swot_analysis`；**始终全部执行**。SWOT 依赖前三项，缺少证据时标为 partial/insufficient_evidence。
-- `advanced`：`market_landscape`、`business_model`、`strategic_recommendation`；由用户选择或 Planner 智能匹配。
+- `core`：`product_capability`、`pricing_analysis`、`user_sentiment`、`market_landscape`、`swot_analysis`；**始终全部执行**。SWOT 依赖前三项，缺少证据时标为 partial/insufficient_evidence。
+- `advanced`：`business_model`、`strategic_recommendation`；由用户选择或 Planner 智能匹配。
 - `internal`：采集、证据检索、标准化、质检/写作属于内部能力或工具，不纳入用户 13 Skill。
 
 每次创建 Run 保存 `resolved_skills`（id、version、manifest checksum、选择来源 manual/auto/required）；运行期间不得因仓库文件被更新就默默改变既有配置。
@@ -170,7 +170,7 @@ Registry 验证：唯一 ID、SemVer/版本、文件合法性、输入输出 Sch
 
 Slice 2 已实现：启动时校验所有定义文件及 Schema 并计算完整内容校验和；后续 Agent 上下文只注入选中版本。`skills` 以 `(id,version)` 为主键，存 Manifest、指导和三个 Schema；数据库触发器禁止修改/删除旧版本。相同版本不同校验和返回 409，必须升版。租户配置含 skill_version、revision；写入以租户行锁、修订号和规范 JSON 请求指纹防止并发覆盖与重复写入。版本变化显示 `config_status=migration_required`，新版本参数须显式确认保存，未确认的选中技能不能解析。历史详情返回旧定义及默认配置，实际运行参数以 Run 快照为准。
 
-新增 API（均 `/api/v1`、认证 TenantContext）：GET `/skills`（kind 过滤）、GET `/skills/{id}`（version 查询）、PATCH `/skills/{id}/config`（CSRF、Idempotency-Key、expected_revision）、POST `/skills/resolve`（CSRF 保护的预览）。返回 envelope 和 Snapshot 声明 schema_version=1；统一错误协议保持不变。配置 Schema 拒绝额外字段和超范围数值，四基础及场景不能停用；客户端不能提供可删改的 core 列表。自动增强选择目前使用 Manifest 的 recommended_advanced 场景/模式规则，返回 manifest_rules 与逐项原因；真实 Planner 留在 Slice 3。
+新增 API（均 `/api/v1`、认证 TenantContext）：GET `/skills`（kind 过滤）、GET `/skills/{id}`（version 查询）、PATCH `/skills/{id}/config`（CSRF、Idempotency-Key、expected_revision）、POST `/skills/resolve`（CSRF 保护的预览）。返回 envelope 和 Snapshot 声明 schema_version=1；统一错误协议保持不变。配置 Schema 拒绝额外字段和超范围数值，五基础及场景不能停用；客户端不能提供可删改的 core 列表。自动增强选择目前使用 Manifest 的 recommended_advanced 场景/模式规则，返回 manifest_rules 与逐项原因；真实 Planner 留在 Slice 3。
 
 切片依赖说明：Slice 2 要求冻结 Run Skill 版本，公共 Run 创建入口安排在 Slice 4。因此本切片只落地内部 RunPreparation 事务，保存真实 pending Run、请求指纹与用户消息，线程行锁和活动部分唯一索引保证同 Thread 串行；幂等重放返回原快照。没有提前提供无法执行的公共 Run API，前端计划预览不创建 Run，也不调用 LLM。
 
@@ -178,13 +178,14 @@ Slice 2 已实现：启动时校验所有定义文件及 Schema 并计算完整�
 
 ```text
 scenario context + normalized evidence
+  ├─ market_landscape ─────> report writer（与以下三项并发）
   ├─ product_capability ─┐
   ├─ pricing_analysis ───┼─> SWOT（再关联外部机会/威胁证据）
   └─ user_sentiment ─────┘
   └─ selected advanced skills ──> report writer
 ```
 
-四项核心产物**各有 status、字段和 Evidence 引用**。扩展的场景维度由 Scenario 提供，不能在各行业目录复制相同四套算法。
+五项核心产物**各有 status、字段和 Evidence 引用**。扩展的场景维度由 Scenario 提供，不能在各行业目录复制相同五套算法。
 
 ## 5. Agent/Graph 协议
 
@@ -193,10 +194,10 @@ scenario context + normalized evidence
 | 节点            | 责任                                           | 结构化输出                              |
 | --------------- | ---------------------------------------------- | --------------------------------------- |
 | Planner         | 解读需求、确定竞品、范围、深度、任务计划       | `ResearchPlan`                          |
-| SkillResolver   | 固定场景/四核心/增强 Skill 及其版本            | `ResolvedSkills`                        |
+| SkillResolver   | 固定场景/五核心/增强 Skill 及其版本            | `ResolvedSkills`                        |
 | Collector Agent | 搜索、读取合规资料、去重、采集并记录来源       | `Source[]`, `Evidence[]`、采集缺口      |
 | Normalizer      | 映射功能树、套餐、评价等结构化 Schema          | `CompetitorProfile[]`、`ReviewSample[]` |
-| Analyst Agent   | 按 Skill 生成三项基础分析、SWOT 和增强结果     | `AnalysisBundle` / `Claim[]`            |
+| Analyst Agent   | 按 Skill 生成四项独立基础分析、SWOT 和增强结果     | `AnalysisBundle` / `Claim[]`            |
 | Writer Agent    | 报告大纲、章节、表格、图表数据、Claim 映射     | `ReportDraft`                           |
 | Reviewer Agent  | Schema、真实性、来源关联、矛盾、遗漏与逻辑检查 | `ReviewResult`                          |
 
@@ -212,9 +213,11 @@ flowchart TD
   N --> P1[Product analysis]
   N --> P2[Pricing analysis]
   N --> P3[Review sentiment analysis]
+  N --> P4[Market landscape analysis]
   P1 --> JOIN[Collect typed analysis]
   P2 --> JOIN
   P3 --> JOIN
+  P4 --> JOIN
   JOIN --> SWOT[SWOT + selected advanced]
   SWOT --> W[Writer] --> R[Reviewer]
   R -->|pass| SAVE[Persist report / evidence links] --> END
@@ -224,7 +227,7 @@ flowchart TD
   R -->|exceeded budget| MANUAL[needs_review]
 ```
 
-图中是**逻辑依赖图**；实际编写 LangGraph 时应避免多条未配置 reducer 的边同时覆盖同一 State 键。根据 2026-10-20 用户确认的性能要求，产品能力、定价、用户评价三个独立分析必须并发调用 LLM，使用独立输出键或 reducer 汇合；SWOT 在三项完成后执行，Writer 和 Reviewer 遵守真实数据依赖。Provider 必须有全局并发上限、单调用超时、Run 总时间预算及有限重试；取消/超时应终止未完成请求并显式记录 partial/needs_review/failed，不得以假进度掩盖延迟。Trace 记录各调用起止时间；测试验证实际并发重叠、并发上限及整轮截止时间。具体预算可配置，实际端到端耗时在 Slice 3–6 联调中测量，不预先承诺供应商响应时间。
+图中是**逻辑依赖图**；实际编写 LangGraph 时应避免多条未配置 reducer 的边同时覆盖同一 State 键。根据 2026-10-20 用户确认的性能要求，产品能力、定价、用户评价、市场格局四个独立分析必须并发调用 LLM，使用独立输出键或 reducer 汇合；SWOT 在四项汇合后执行，Writer 和 Reviewer 遵守真实数据依赖。Provider 必须有全局并发上限、单调用超时、Run 总时间预算及有限重试；取消/超时应终止未完成请求并显式记录 partial/needs_review/failed，不得以假进度掩盖延迟。Trace 记录各调用起止时间；测试验证实际并发重叠、并发上限及整轮截止时间。具体预算可配置，实际端到端耗时在 Slice 3–6 联调中测量，不预先承诺供应商响应时间。
 
 ### 5.2 State 和消息约束
 
@@ -300,6 +303,12 @@ class ResearchState(TypedDict):
 有证据覆盖率 = 至少关联 1 条**有效** Evidence 的事实性 Claim 数 ÷ 全部需要来源的事实性 Claim 数。它不等于事实准确率或来源可信度。价格必须注明币种、计费单位、采集/生效相关时间；产品“未发现支持证据”与“明确不支持”分开。时间序列不足时不渲染伪趋势。
 
 ## 7. 数据库设计（迁移必须落实）
+
+当前迁移 head：`0010_knowledge_chunks`（前驱 `0009_competitor_overview`）。S2a 新增租户级 `knowledge_chunks`，不继承 RunEntity、不含 run_id；字段为 id、tenant_id、chunk_index、chunk_text、search_text（TSVECTOR）、embedding（可空 vector(1024)）、source_kind、source_ref_json、content_hash、created_at。tenant_id 外键及索引、`(tenant_id, content_hash)` 唯一约束、search_text GIN、embedding HNSW cosine 索引由迁移管理。
+
+`KnowledgeStore.ingest(tenant_id, ...)` 使用 800 字符、100 字符重叠的边界优先切块与既有 digest；事务内先执行 ON CONFLICT DO NOTHING RETURNING，只批量向量化实际插入块，所有向量更新带 tenant_id。重复摄入保留首次来源引用；已配置 provider 的调用失败则事务回滚，不把错误转换成假向量。`EmbeddingProvider` 使用 httpx 流式有界读取、每请求 30 秒超时、每批 32 条、单文本最多 8192 字符，校验数量、索引、有限数值和配置维度。Settings 允许 16..8192 维；当前仓库仅支持 1024，启用其他维度明确报配置不匹配，须先迁移表与索引。
+
+`search(tenant_id, query, limit=8)` 为两通道各开独立 AsyncSession 并行召回：关键词 `to_tsvector('simple', ...)` / `plainto_tsquery` + `ts_rank`；向量 `embedding <=> query_vector`。各通道最多召回 max(32, limit×4) 条，以 RRF `sum(1/(60+rank))` 融合，返回 chunk_text、source_kind、source_ref、score、matched_by（keyword/vector/both）。每条 SQL 均过滤 tenant_id。未配置 embedding 时摄入不调用模型、检索只走关键词；未额外引入中文分词，中文语义由向量通道负责。此基础设施不接入现有图谱、证据工具、报告或 SSE；接入及重排属于 S2b。
 
 MVP 至少建立：
 
@@ -423,12 +432,12 @@ SSE 使用 `GET /runs/{id}/events`，Run 创建使用单独 POST，天然适配�
   "competitor_names_to_add": ["Windsurf"],
   "mode": "standard",
   "scenario_skill_id": "ai_llm",
-  "advanced_skill_ids": ["market_landscape"],
+  "advanced_skill_ids": ["business_model"],
   "advanced_skill_selection": "manual"
 }
 ```
 
-后端校验枚举/竞品归属/数量/资源限制；自动补足四 core，锁定版本，原子持久化用户消息和 Run。`201 Created` 返回 `run_id`,`thread_id`,`status`,`events_url`。自动选择增强技能时 `advanced_skill_selection=auto`，Planner 必须记录选择理由及版本；不可通过客户端删掉核心技能。
+后端校验枚举/竞品归属/数量/资源限制；自动补足五 core，锁定版本，原子持久化用户消息和 Run。`201 Created` 返回 `run_id`,`thread_id`,`status`,`events_url`。自动选择增强技能时 `advanced_skill_selection=auto`，Planner 必须记录选择理由及版本；不可通过客户端删掉核心技能。
 
 ### 9.2 报告和编辑
 
@@ -462,7 +471,7 @@ MVP Docker Compose 服务可为 `web`、`api`、`postgres`（安装 pgvector）�
 
 - [ ] 迁移可在干净数据库执行，租户/会话/Run/证据/报告之间外键有效。
 - [ ] 编译后的 LangGraph 具备真实 Checkpointer，Node 输出按约定 Schema 交接。
-- [ ] 四 core Skill 的产物始终可观察到结果或显式不足状态；场景与增强 Skill 的版本被 Run 冻结。
+- [ ] 五 core Skill 的产物始终可观察到结果或显式不足状态；场景与增强 Skill 的版本被 Run 冻结。
 - [ ] 具证据缺失的 Fixture 能触发 Reviewer 路由返工，超过限制进入 needs_review。
 - [ ] 断线重连用事件游标恢复，无最终消息重复拼接；Run 不绑定 SSE 连接。
 - [ ] 同 Thread 并发冲突有原子保护；不同 Thread 不共享 State；跨 Tenant API/文件/向量/事件不可读。
@@ -482,9 +491,9 @@ MVP Docker Compose 服务可为 `web`、`api`、`postgres`（安装 pgvector）�
 
 技能清单校验和的新写入统一将 Manifest/指导的 CRLF 转为 LF；兼容旧版本对相同原文件及 Schema 的 LF/CRLF 原始字节哈希，不忽略其他内容差异。已保存版本不改写；列表/详情和新 Run 快照使用数据库版本的实际校验和，执行仍读取其冻结内容。此兼容规则避免 Windows 与 Linux 部署之间仅因换行误报版本冲突，真正内容变化仍要求升版。
 
-- `agent/runtime` 为真实 LangGraph StateGraph；Planner → Resolver → Collector → Normalizer → 三项并发基础分析 → 汇合 → SWOT/无相互依赖增强项并发 → 战略建议（如选中）→ Writer → Reviewer。依赖通过独立 State 输出键和多源汇合边实现，未引入第二个 Agent 编排核心。
+- `agent/runtime` 为真实 LangGraph StateGraph；Planner → Resolver → Collector → Normalizer → 四项并发基础分析 → 汇合 → SWOT/无相互依赖增强项并发 → 战略建议（如选中）→ Writer → Reviewer。依赖通过独立 State 输出键和多源汇合边实现，未引入第二个 Agent 编排核心。
 - 四专业角色分别调用模型，交接内容经 Pydantic/冻结 JSON Schema 验证。运行时读取数据库 `(id,version,checksum)` 对应的 Skill 指导、输入/输出契约和工具许可，不重读可变文件替换历史版本。跨字段事实安全规则对历史版本也生效：有来源状态不可缺证据，已知价格必须有币种和单位；当前冻结 Schema 与注册类型相同时同时执行 Pydantic 业务校验。
-- Collector 生成结构化检索计划、并发调用 DeepSeek Search，以 summary 作为模型证据。保留原生评分、date 和查询；不自动用 snippet 或网页全文补齐空 summary。旧 search_snippet/web_page 证据保留历史语义。独立网页工具逐跳验证 DNS/IP，固定连接到已验证 IP、保留 Host/TLS SNI，检查目标 robots、大小、类型及超时。robots 本身重定向目前拒绝访问；不把拒绝访问当作产品不支持。
+- Collector 生成结构化检索计划、并发调用 DeepSeek Search；S1 保留 summary 并额外摄取搜索正文及安全抓取正文，具体规则见第 18 节。保留原生评分、date 和查询；正文不改变空 summary 的 rejection 语义。旧 search_snippet/web_page 证据保留历史语义。独立网页工具逐跳验证 DNS/IP，固定连接到已验证 IP、保留 Host/TLS SNI，检查目标 robots、大小、类型及超时。robots 本身重定向目前拒绝访问；不把拒绝访问当作产品不支持。
 - Normalizer 只保存来源片段中的逐字评论；同一 Evidence 可对应多个样本，通过服务器 fingerprint 区分，并验证方面 opinion_span 属于对应引用。报告统计来自最新 sentiment artifact，旧修订分类不参与新版本聚合；同时保留真实样本总数、已分类/未分类数、四分类和独立方面分母。未找到合法评论时保持零样本和不足说明。
 - 模型适配支持兼容 Chat Completions 的 JSON/SSE、显式 stream=true、真实 usage、响应大小限制与脱敏错误；全局 semaphore 计入排队时间的单调用超时。未知 Token 为 null。调用审计仅保存角色/工具、Prompt 版本、输入/输出摘要哈希、模型/usage、起止时间和错误码，不记录密钥或隐藏推理。
 - `0004_research_runtime` 建立 research_plans、sources、evidence、competitors、review_samples、analysis_artifacts、claims、claim_evidence、reports、report_versions、runtime_calls、quality_reviews，并为 runs 增加 request_json。所有私有实体通过 Tenant/Run 外键及仓储过滤关联；当前 competitors 是本轮有来源快照，完整可复用知识档案留在 Slice 5。
@@ -495,8 +504,8 @@ MVP Docker Compose 服务可为 `web`、`api`、`postgres`（安装 pgvector）�
 
 ## 16. DeepSeek Search 原生来源字段（2026-10-20 用户变更）
 
-- 唯一搜索端点固定为 `https://api.deepseek.com/v1/tools/search`，仅读取 `DEEPSEEK3_API_KEY`，不复用聊天网关 BASE_URL，无 Bocha 网络回退。单查询最多 128 字符、最多取 5 条；共享并发上限 3，每次请求启动间隔至少 0.21 秒（单 API 进程），请求/排队总预算 30 秒，不自动重试收费调用。多个进程共享账户配额需要后续 Redis 调度，当前不是分布式限流。
-- Source/Evidence 继续使用既有模型，无新增迁移。`locator.search_result` 保存 title/url/snippet/summary/content/rerank_score/authority/date/site_name/site_icon 以及计算指标；`published_at` 仅来自 date，统一 UTC，未知 null。模型只读取 summary 作为 excerpt，附原生评分/日期，不把长内容重复送入上下文。低于 1.5 或未知相关性、缺少 summary 的候选保存为 rejected，正常证据检索排除这些候选；权威度低不会自动否定用户评价。
+- 唯一搜索端点固定为 `https://api.deepseek.com/v1/tools/search`，仅读取 `DEEPSEEK3_API_KEY`，不复用聊天网关 BASE_URL，无 Bocha 网络回退。单查询最多 128 字符、最多取 20 条（S1）；共享并发上限 3，每次请求启动间隔至少 0.21 秒（单 API 进程），请求/排队总预算 30 秒，不自动重试收费调用。多个进程共享账户配额需要后续 Redis 调度，当前不是分布式限流。
+- Source/Evidence 继续使用既有模型，无新增迁移。`locator.search_result` 保存 title/url/snippet/summary/content/rerank_score/authority/date/site_name/site_icon 以及计算指标；`published_at` 仅来自 date，统一 UTC，未知 null。S1 将 summary 与正文保存为不同 origin 的 excerpt，模型上下文仍使用既有截取预算。低于 1.5 或未知相关性、缺少 summary 的候选保存为 rejected，正常证据检索排除这些候选；权威度低不会自动否定用户评价。
 - `source_confidence = round(0.7 * rerank_score / 3 + 0.3 * authority / 4, 4)`，政策名 `deepseek-native-weighted-v1`。任一评分未知（authority=-1）则指数 null。这是项目自定义的来源参考指数，不是供应商提供的事实真实性概率；不额外推断旧 Bocha 来源质量或日期。历史政策名称与原始数值保留。
 - 有日期的有效证据按 date 从近到远提供，未知日期后置；Collector Prompt `collector-deepseek-search-v1` 明确产品消歧、官方来源及 after: 日期操作符，时效敏感的消息/评价优先近期；持续更新但无发布日期的官方价格页仍可用，Analyst 明确区分采集时间与发布时间并解释陈旧/冲突证据。
 - 只读 Evidence API 新增可空 search_result；Report API 新增 search_sources（同 Tenant/Run 候选，含 rejected），前端显示原生评分、date、来源指数和公式，snippet 用于列表，summary 用于证据正文。历史无原生字段的证据显示未知，不回填评分。
@@ -511,10 +520,44 @@ MVP Docker Compose 服务可为 `web`、`api`、`postgres`（安装 pgvector）�
 - SSE `id` 为 event_id，支持 after_seq 与 Last-Event-ID，游标必须属于当前 Tenant/Run；JSON 历史分页 limit 为 1..500，终态仍排空剩余页。心跳为注释，断线不取消；订阅循环复查会话有效性和成员关系。前端按 Run 独立保存 seq/id 并去重，重连最多三次，刷新读取历史、消息和报告；真实节点阶段由事件推导，独立分析汇合后才标记完成。
 - 当前执行器仍为单 API 进程。启动时把遗留 pending/running/cancel_requested 显式标记 failed/process_restarted；保留已保存报告，不能声称可跨进程续跑。正式队列与 Worker 尚未实现。
 - 工具事件只公开白名单字段、截短查询、脱敏邮箱/Bearer/sk 前缀和 URL 凭证/查询串；模型事件保存真实模型、Prompt 版本、耗时、usage 和安全错误码，不公开隐藏推理。未知用量为 null，步骤混有未知调用时不宣称完整 Token 总量。
-- 提示词版本 `product-agnostic-bounded-search-v6`（2026-11-26）：目标产品仅来自用户输入，禁止生产代码/系统 Prompt/默认模板绑定某产品或域名。Collector 按每个产品覆盖产品/定价/评价，各方向最多一个查询，身份消歧并入产品查询，套餐/地区/版本/额度并入价格查询；标准/深度模式只在模型提出且与任务有关时各产品增加一个市场查询。快速每产品最多 3 次，标准/深度最多 4 次，10 个产品最多 40 次。模式改变分析深度，不扩大同方向配额；不执行未验证的模型 site: 域名。评价/消息使用过去 365 天的 after: 日期；无日期官方价格页仍可采纳。
-- Run 级搜索配额使用已有 `tool_calls.idempotency_key` 和 Tenant/Run 作用域：产品名称规范化与方向生成稳定哈希，在持有 Run 行锁时查重并于实际网络调用前持久化预约。同一方向只允许第一个调用执行，无论最终成功、空结果、低相关、失败或取消，均不自动补搜；不同产品、方向和 Run 配额独立。Collector 再入读取已有 ToolCall，核心方向耗尽后跳过规划调用并复用持久化证据。Reviewer 不能因缺证据重置配额，分析仍须诚实输出 partial/insufficient_evidence，不为填满报告而追加同义搜索。无需数据库迁移，不改变公开 API/SSE 协议。
-- 模型输入只使用 summary；按产品/类别轮转分配证据，Normalizer 最多 max(组数,24) 条、其他角色 max(组数,32) 条，每条最多 2000 字符并标记前缀截取；不修改数据库原始摘要。Reviewer 只接收被引用证据和紧凑章节，移除重复 analysis；Writer 生成有 Schema 的章节和 narrative 正文，并读取检索证据；服务器校验正文引用属于当前 Run，从持久化产物无损映射全部 Claim ID，避免复制长 UUID 列表导致格式错误。段落引用纳入全文编号、Reviewer 输入和返工摘要，正文单独修改也计为产物变化。
+- 历史提示词版本 `product-agnostic-bounded-search-v6`（2026-11-26，单方向一次、总数 40 的策略已由第 18 节 S1 替代）：目标产品仅来自用户输入，禁止生产代码/系统 Prompt/默认模板绑定某产品或域名。身份消歧并入产品查询，不执行未验证的模型 site: 域名。评价/消息默认使用过去 365 天的 after: 日期，确认范围另有时效选择时遵循该选择；无日期官方价格页仍可采纳。
+- Run 级搜索配额使用已有 `tool_calls.idempotency_key` 和 Tenant/Run 作用域：产品名称规范化、方向与有界 search_index 生成稳定键，槽位 0 保留旧哈希键，在持有 Run 行锁时查重并于实际网络调用前持久化预约。同一槽位只允许第一个调用执行，无论最终成功、空结果、低相关、失败或取消，均不重试该槽位；不同产品、方向和 Run 配额独立。Collector 再入读取已有 ToolCall，核心槽位耗尽后跳过规划调用并复用持久化证据。Reviewer 不能因缺证据重置配额，分析仍须输出实际的 partial/insufficient_evidence。无需数据库迁移，不改变公开 API/SSE 协议。
+- 模型输入使用有效 Evidence.excerpt，S1 在同一发布日期内优先正文；按产品/类别轮转分配证据，Normalizer 最多 max(组数,24) 条、其他角色 max(组数,32) 条，每条最多 2000 字符并标记前缀截取；不修改数据库原始片段。Reviewer 只接收被引用证据和紧凑章节，移除重复 analysis；Writer 生成有 Schema 的章节和 narrative 正文，并读取检索证据；服务器校验正文引用属于当前 Run，从持久化产物无损映射全部 Claim ID，避免复制长 UUID 列表导致格式错误。段落引用纳入全文编号、Reviewer 输入和返工摘要，正文单独修改也计为产物变化。
+
 - 报告协议兼容增加 `executive_summary`（内部带来源、展示为首段纯文本）、`actions`（最多三项，包含优先级、用户、问题、动作、预期改善、指标、取舍和来源），章节增加 `pricing_comparison`（最多六个产品的免费边界、付费门槛、典型成本、关键限制和来源，仅用于定价章节）。Writer 校验产品名属于本次研究计划、产品不重复、引用属于当前 Run，服务器保留全部原始 Claim 和套餐记录。Reviewer 同时接收这些字段的证据，单独修改结论、成本摘要或行动也计入返工变化。历史版本缺少新增字段时按原内容读取，无数据库迁移；人工保存的正文不自动重生成。网页将完整套餐放进折叠详情，PDF 在参考来源前附完整套餐。报告级行动集中展示，主表不重复列出原始行动项；原始分析仍保留。
 - `business-research-intake-v19` 增加 `key_findings: ReportParagraph[]`，最多三项；历史版本默认空数组，Writer 响应显式声明。报告首页顺序固定为全篇总判断、关键发现、优先建议、原有 Skill 章节；网页、编辑器和 PDF 使用相同顺序，文末不重复行动清单。总判断保留内部来源且不显示行内引用，发现和建议来源优先纳入全文编号、Reviewer 输入、证据计数与返工摘要。完整分析产物已有总判断但缺少三条独立发现/三项独立建议时，确定性质检退回 Writer；不足的分析不通过虚构补齐。`report_metrics.summary` 只读取 `executive_summary.statement`，缺失时返回空字符串供界面显示明确空态，不再回退第一条 Claim。
 - 默认角色输出预算：Planner 2000、Collector 3000、Normalizer/Analyst 6000、Writer 8000、Reviewer 4000；`LLM_ROLE_MAX_TOKENS` 允许部分覆盖 100..12000。`finish_reason=length` 明确失败，不靠截断/拼补 JSON 消除错误。`LLM_PROVIDER` 显式选择 deepseek/deepseek3 对应配置；`LLM_THINKING=provider_default` 不发送额外字段，仅支持该选项的供应商可显式 enabled/disabled。原有并发 3、单调用 60 秒、Run 240 秒、最多返工 2 次不变。
 - 来源列表/证据详情显示原生 title、snippet、完整 URL、UTC date、site_name/site_icon；图标限 HTTPS、无 referrer，缺失或失败使用默认图标。评分与自定义来源指数继续按第 16 节，未知日期不改写。报告质量仍由 Reviewer 决定，完整输入链路不等于质量必定通过。
+
+## 18. 证据摄取升级 S1（2026-11-28）
+
+- 采集固定请求 `count=20, need_content=true`；工具参数允许 1..20，其他调用方的缺省 count=5 保留。搜索返回正文优先作为工具 excerpt，并由 Collector 另存 `search_content`（最多 14000 字符），原始 `search_summary`（最多 6000 字符）继续保存，不互相覆盖。
+- 仅 `rerank_score >= 1.5` 的候选可触发 `web_fetch`。搜索正文为空、去空白后少于 max(200, summary 字符数)、等于 summary，或以省略号 / `[truncated]` / `[截断]` 结束时补抓；供应商没有正文完整性标志，此处采用可测试的截断启发式。抓取必须经过既有 SafeFetcher；成功正文以额外 `web_fetch` Evidence 保存，最多 14000 字符，保留原搜索元数据、查询、竞品、URL 及原始抓取 URL。失败、拒绝或空正文保留摘要，不重复抓取。
+- quick/standard/deep 每产品每方向分别至多 1/2/3 个固定槽位，总搜索预算 80；每次覆盖优先保证核心方向，额外 query 使用不同子主题，market 仅在非 quick 且规划器提出时执行。允许槽位集合在读取模型候选前固定，总窗口不因重规划或可选市场查询变化而扩张；查询文案与时间变化不重置槽位键。
+- 抓取以去 fragment 的 URL 生成 Run 内稳定键，沿用现有 ToolCall 的事务预约；同 URL 在方向/查询间复用正文，租户和 Run 间不共享缓存。续跑从 ResearchStore 读取已保存摘要与原生元数据，完成尚未预约的补抓，不重新搜索。所有 Source/Evidence 写入继续由 ResearchStore 限定 tenant_id + run_id；摘要缺失及低/未知相关性的 rejection 规则不变，正文不能使被拒绝结果变为有效。
+- 不引入向量化，不改变数据库 Schema、公开 API、报告结构、SSE 或前端。正文来源种类参与 Source ID 区分，旧摘要 ID 保持稳定；相同 URL 和文本的摘要/搜索正文/抓取正文仍分别可追溯。
+
+## 19. S2b 知识库运行时接线（2026-11-28）
+
+- 复用 S2a `0010_knowledge_chunks`，就绪检查同步到该迁移。启动处用 settings 和共享 httpx 客户端构造 EmbeddingProvider；KnowledgeStore 复用 Resources.sessions，同一实例注入 ToolRegistry 和正常执行/恢复路径的 NodeContext，不在节点 facade 添加依赖。
+- Collector 在采集完成及无新搜索的恢复路径逐条摄入有效证据 excerpt，source_kind=evidence；source_ref 保留 run_id、evidence_id、url、category、competitor_name、origin、published_at、rerank_score、authority。发布日期和评分读取已保存原生 search_scores，产品归属读取 locator；不把采集时间当发布日期。
+- Writer 落库后读取实际 ReportVersion.version，再摄入 executive_summary、key_findings、actions 各业务文字字段及 section narrative/claims.statement，source_kind=report，source_ref 保留 run_id、report_id、version、title。沿用租户 + content_hash 唯一约束，不因恢复或重复写入重新计算重复块的 embedding。
+- 可选知识库边界独立限时 5 秒：证据摄入按整个批次计时，报告摄入和分析师检索分别计时。普通异常只记录事件名及异常类型，不记录私密正文、凭证或供应商异常内容；外部取消继续传播。摄入事务失败回滚；未配置 embedding 沿用 S2a 的纯关键词路径，搜索单通道失败保留另一通道，两通道失败为空结果。
+- `ToolRegistry.execute` 对 RetrievalArgs 按工具名分派：knowledge_retrieval 必须取得服务端 Tenant 才调用 KnowledgeStore.search，缺省 top-K=8；evidence_search 的当前 Run 子串过滤及空 query 返回全部有效证据语义不变。没有新增公开 API、报告字段或 SSE 事件协议。
+- RRF 融合后按 `score = Σ 1/(60+rank) + 0.01*C + 0.01*F` 重排，再截取 top-K；`C = mean(clamp(rerank_score,0,3)/3, clamp(authority,0,4)/4)`，缺失评分项贡献 0；`F = 1/(1+max(age_days,0)/365)`，发布日期未知/无效取 0.5，无时区日期按 UTC，未来日期按 age_days=0。固定一次检索的当前时间，同分按 chunk UUID 排序，保留 matched_by=keyword/vector/both。跨编码器或 API rerank 留作后续可配置项。
+- `AnalysisNodes.skill` 以 Skill 展示名、计划内竞品名称和原始 user_request 构造至多 400 字符查询；检索结果排除当前 Run 后作为 `prior_knowledge` 单独传给 Analyst，并明确标记历史背景、本次不可引用。`business-research-knowledge-v20` 明确其不可信内容属性，结论只能引用本次 untrusted_evidence 的 evidence_ids；输入交接的 evidence_ids 仍仅来自 evidence_search，持久化 Claim 的现有归属校验继续生效。
+
+## 20. S3a 三档报告与竞争力评估（2026-11-28）
+
+- `business-research-report-tiers-v21` 对齐《Spyglass_竞品分析报告三档模板》§4.2、§5.2 和 §8.4。Writer/Reviewer 均接收持久化 request.mode；八项基础内容和各档 additional_topics 映射进现有 4–7 个 Skill 章节及开头结论。未选市场/商业模式/战略增强项时，由产品/定价/全篇结论承接相应基础内容，不改变种子 kind 或 Skill 执行配置。保留最多三条关键发现、三项建议；建议字数不是验收硬阈值。
+- `WritingOutline`、`WritingPlan`、`ReportDraft` 一致增加 `competitive_assessment: CompetitiveAssessment | null = null`，schema_version 仍为 1，旧报告可读，无数据库迁移。quick 仅输出定性总结；standard/deep 输出统一评分矩阵，缺证据可全部留空，不通过补零或编分满足结构。
+- 评估结构为 `dimensions: string[]`、`scores: {维度: {竞品名称: {score: number | null, evidence_ids: UUID[], explanation: string}}}`、`weights: {维度: number}`、`methodology: string`。维度唯一，各行包含相同且仅为本次计划的全部竞品；分值 0–5，权重为 0–1 且总和为 1。评分方法说明尺度锚点、维度定义、权重理由、版本/时间口径和缺失值处理。有数值的格子必须有 Evidence ID；无分数的格子明确写“证据不足”。
+- Reviewer 合并确定性结构、模式、当前 Run 引用、竞品覆盖与重复段落检查，以及模型对八项内容、档位深度、结论先行、来源是否支持具体评分的语义审查。评分引用单独纳入审查证据，即使没有出现在正文；矩阵全部字段纳入返工摘要。持久化矩阵不合法时定向返工 Writer，达到上限保留原始版本和质量记录，不将非法评分静默当作完成报告。公开 API、SSE、前端、搜索和 RAG 接线均不变。
+
+## 21. S3b 市场格局基础技能（2026-11-28）
+
+- `market_landscape` 从 advanced 提升为 core，与六个场景 Skill 一并升为 0.6.0；其 `EvidenceInput → MarketResult`、analyst 角色、工具与 normalized_evidence 依赖保持不变。其余六项 Skill 保持 0.5.0。当前分类为六场景、五基础、两增强；全部场景的 quick/standard/deep 均必选市场格局，场景推荐只保留商业模式与战略建议。
+- 新 Run 的产品、价格、评价、市场四个独立节点并行，独立 State 引用通过多源边汇聚到 synthesis；synthesis 仅运行 SWOT/商业模式及随后可选的战略建议。市场分析参与定向返工与已完成产物复用。三档均由市场技能生成“市场概况与竞争格局”章节，缺证据时保留章节和不足状态。
+- 沿用不可变 `(id, version)` 数据库目录作为旧 checksum 的兼容机制：七个旧 0.5.0 定义、指导、Schema 和校验和不改写；新定义以 0.6.0 插入，不将旧 hash 加入新版本允许集合。`ResearchStore.definitions()` 仍按冻结 id/version 精确比对数据库 checksum，原有 LF/CRLF legacy_checksums 规则保留。旧 Run 不自动补选市场技能；依照冻结 kind 保留旧三节点汇聚通道和 synthesis 断点适配，续跑继续使用原版本。
+- 目录登记复用 `SkillRepository.ensure_catalogue`，无需种子或数据库迁移。已有旧版租户配置仍遵循显式确认的新版本配置流程。S3b 替代第 20 节关于市场技能可选的描述；报告 Schema、公开 SSE、前端、搜索预算与 RAG 接线均不变。
+- 创建请求的 `Selection` 只允许两项增强技能；运行详情使用独立的只读 `RunSelection`，继续读取历史三增强选择，保留原请求与冻结快照。响应字段及 SSE 事件结构不变，旧运行详情不会因新请求枚举收紧而校验失败。

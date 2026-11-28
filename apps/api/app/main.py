@@ -20,7 +20,9 @@ from app.application.competitor_autofill import CompetitorAutofill
 from app.core.config import ROOT, Settings
 from app.core.errors import ErrorResponse, install_error_handlers
 from app.infrastructure.event_store import fail_orphaned_runs
+from app.infrastructure.knowledge_store import KnowledgeStore
 from app.infrastructure.providers.chat import ChatProvider
+from app.infrastructure.providers.embeddings import EmbeddingProvider
 from app.infrastructure.resources import Resources
 
 
@@ -48,8 +50,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             role_budgets=config.llm_role_max_tokens,
             thinking=None if config.llm_thinking == "provider_default" else config.llm_thinking,
         )
+        embedding = EmbeddingProvider(
+            client,
+            config.embedding_base_url,
+            config.embedding_api_key.get_secret_value(),
+            config.embedding_model,
+            config.embedding_dimensions,
+        )
+        knowledge = KnowledgeStore(resources.sessions, embedding)
         application.state.executor = LocalRunExecutor(
-            ResearchRunner(resources, config, provider, ToolRegistry(client, config)),
+            ResearchRunner(resources, config, provider, ToolRegistry(client, config, knowledge)),
             config.local_run_capacity,
         )
         autofill = CompetitorAutofill(resources, provider, application.state.executor.runner.tools)

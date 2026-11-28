@@ -14,6 +14,25 @@
 
 **v0.1 尚未完成**。已有联网结果仍可能为 `needs_review`，不能当作质量通过。自动增强选择仍是显式清单规则；当前已支持失败、取消或服务重启后的手动断点续跑：会话页和运行详情页仅在存在有效断点时提供入口，继续原 Run，复用已保存证据和成功步骤，保留报告版本。人工审批中断与自动跨进程调度尚未实现。竞品分析只投影有明确竞品证据关联的内容，未知字段留空或说明具体缺失项；技术生态页当前展示有来源的产品能力分析，尚无独立技术生态数据源。批量导入、定时监测、团队协作和外部技能市场尚未实现。Agent 运行验收详情见 [Slice 4](docs/slices/slice-4.md)。
 
+## S2a/S2b 租户知识库与研究运行时
+
+迁移 head 为 `0010_knowledge_chunks`。新增独立的 `EmbeddingProvider`、字符切块器和 `KnowledgeStore`；`knowledge_chunks` 只归属 Tenant，可跨 Run 使用，按 `(tenant_id, content_hash)` 幂等去重。关键词使用 PostgreSQL `simple` 全文检索与 `ts_rank`；配置 embedding 后，关键词与余弦向量通道并行执行，以 RRF（k=60）融合，结果标注 `keyword` / `vector` / `both`。
+
+`.env` 可选配置 `EMBEDDING_BASE_URL`、`EMBEDDING_API_KEY`、`EMBEDDING_MODEL`；未配齐时仅存文本并使用关键词检索。`EMBEDDING_DIMENSIONS` 默认 1024；当前列与 HNSW 索引固定为 `vector(1024)`，启用其他维度前须新增迁移。中文不额外分词，由向量通道提供语义检索；关键词通道保证英文术语、品牌及数字检索。向量化失败明确抛出 `ProviderError`，本次 ingest 事务回滚，允许原请求安全重试。
+
+启动时复用聊天/工具的共享 HTTP 客户端构造 EmbeddingProvider，以共享 sessions 构造 KnowledgeStore，并注入 ToolRegistry 和 NodeContext。Collector 完成采集（含恢复路径）后摄入有效证据；Writer 保存报告后摄入该版本的全篇结论、关键发现、行动、章节正文和 Claim。两个摄入边界各有 5 秒预算，异常只记脱敏日志，不使研究失败；重复内容仍按租户和内容哈希幂等去重。
+
+`knowledge_retrieval` 从服务端认证上下文取得 Tenant，跨 Run 检索至多 8 块；`evidence_search` 继续只搜索当前 Run，空 query 返回全部有效证据。分析师以 Skill 名称、竞品名和原始需求检索背景，过滤当前 Run 的知识块，单独放入 `prior_knowledge`；该内容为不可信历史背景，不得作为本次 evidence_ids 引用。检索边界有 5 秒预算，失败使用空历史背景；单检索通道异常保留另一通道结果。
+
+确定性重排公式为 `score = Σ 1/(60+rank) + 0.01*C + 0.01*F`，`C = mean(rerank_score/3, authority/4)`，原生分数截断到合法区间、缺失项贡献 0；`F = 1/(1+age_days/365)`，未知或无效发布日期取中性值 0.5，未来日期按 age_days=0 处理。重排后取 top-K，保留 `matched_by`。跨编码器/API rerank 留作后续可配置项。测试仅使用隔离的 mock embedding，不调用真实服务。
+
+```powershell
+uv run pytest -m "not integration" -q
+uv run pytest apps/api/tests/integration/test_knowledge_chunks.py -q
+uv run ruff check apps/api
+uv run mypy
+```
+
 ## 本地开发（Windows PowerShell / Linux）
 
 需要 Node.js ≥22.12、Python 3.13、uv 0.11.2 和可用的 Docker Compose。已锁定 npm 与 Python 依赖，当前使用 React 19/Vite/TailwindCSS/Zustand/React Router/TanStack Query/Framer Motion 与 FastAPI/SQLAlchemy/Alembic。

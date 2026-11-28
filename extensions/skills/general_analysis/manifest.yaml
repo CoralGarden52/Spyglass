@@ -2,7 +2,7 @@ schema_version: 1
 id: general_analysis
 name: 通用分析
 description: 面向采购、规划和市场进入，围绕目标客户、核心任务与替代方案统一比较定位、能力、收费、体验及迁移成本，串联价值机制与商业影响，形成明确的选择理由。
-version: 0.5.0
+version: 0.6.0
 kind: scenario
 entrypoint: SKILL.md
 applies_to:
@@ -37,9 +37,7 @@ review_aspects:
   - 整体满意度
 recommended_advanced:
   quick: []
-  standard:
-    - market_landscape
+  standard: []
   deep:
-    - market_landscape
     - business_model
     - strategic_recommendation

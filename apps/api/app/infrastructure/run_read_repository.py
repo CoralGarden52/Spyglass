@@ -3,11 +3,10 @@ from uuid import UUID
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agent.skills.models import Selection
 from app.application.auth import TenantContext
 from app.domain.errors import DomainError
 from app.domain.research_brief import ResearchBrief
-from app.domain.run_schemas import RunList, RunResponse, RunView
+from app.domain.run_schemas import RunList, RunResponse, RunSelection, RunView
 from app.infrastructure.database.knowledge import Report
 from app.infrastructure.database.research import Project, Run, Thread
 
@@ -32,8 +31,8 @@ class RunReadRepository:
                 Report.run_id == row.id, Report.tenant_id == self.context.tenant_id
             )
         )
-        selection = Selection.model_validate(
-            {k: v for k, v in (row.request_json or {}).items() if k in Selection.model_fields}
+        selection = RunSelection.model_validate(
+            {k: v for k, v in (row.request_json or {}).items() if k in RunSelection.model_fields}
         )
         return RunView(
             **RunView.model_validate(row).model_dump(

@@ -77,6 +77,7 @@ class ResearchRunner:
             "product_ref": None,
             "pricing_ref": None,
             "sentiment_ref": None,
+            "market_ref": None,
             "analysis_refs": {},
             "report_draft_id": None,
             "review_result": None,
@@ -95,6 +96,7 @@ class ResearchRunner:
                     self.tools,
                     await store.definitions(),
                     research_brief=(run.request_json or {}).get("research_brief"),
+                    knowledge=self.tools.knowledge,
                 )
                 async with postgres_checkpoint(self.settings) as checkpoint:
                     saved = await find_run_checkpoint(checkpoint, run)
@@ -186,7 +188,13 @@ class ResearchRunner:
             saved = await find_run_checkpoint(checkpoint, run)
             if saved is None:
                 return None
-            node_context = NodeContext(store, self.model, self.tools, await store.definitions())
+            node_context = NodeContext(
+                store,
+                self.model,
+                self.tools,
+                await store.definitions(),
+                knowledge=self.tools.knowledge,
+            )
             graph = build_graph(node_context, checkpoint, self.settings.research_max_repairs)
             return await graph.aget_state(saved.config)
 

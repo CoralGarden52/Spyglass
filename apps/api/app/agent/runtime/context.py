@@ -1,6 +1,8 @@
+from __future__ import annotations
+
 import asyncio
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from jsonschema import Draft202012Validator, FormatChecker, ValidationError
 from pydantic import BaseModel
@@ -14,6 +16,9 @@ from app.agent.tools.registry import ToolRegistry
 from app.infrastructure.providers.chat import ProviderError
 from app.infrastructure.research_store import ResearchStore, digest
 
+if TYPE_CHECKING:
+    from app.infrastructure.knowledge_store import KnowledgeStore
+
 
 class NodeContext:
     def __init__(
@@ -23,8 +28,11 @@ class NodeContext:
         tools: ToolRegistry,
         definitions: dict[str, dict[str, Any]],
         research_brief: dict[str, Any] | None = None,
+        *,
+        knowledge: KnowledgeStore | None = None,
     ):
         self.store, self.model, self.tools, self.definitions = store, model, tools, definitions
+        self.knowledge = knowledge
         self.research_brief = research_brief
         self.resuming = False
 
@@ -134,9 +142,12 @@ class NodeContext:
                 name,
                 args,
                 self.definitions[skill_id]["allowed_tools"],
-                await self.store.evidence()
-                if name in {"evidence_search", "knowledge_retrieval"}
-                else None,
+                await self.store.evidence() if name == "evidence_search" else None,
+                **(
+                    {"tenant_id": self.store.context.tenant_id}
+                    if name == "knowledge_retrieval"
+                    else {}
+                ),
             )
             return result
         except asyncio.CancelledError:

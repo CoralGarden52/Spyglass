@@ -75,7 +75,6 @@ def test_resume_skips_completed_work_and_preserves_history(
             json={
                 "user_message": "CONTROLLED SYNTHETIC FIXTURE: Alpha",
                 "advanced_skill_ids": [
-                    "market_landscape",
                     "business_model",
                     "strategic_recommendation",
                 ],
@@ -148,7 +147,7 @@ def test_resume_skips_completed_work_and_preserves_history(
         "reviewer": "reviewer",
         "pricing_analysis": "pricing",
         "swot_analysis": "synthesis",
-        "market_landscape": "synthesis",
+        "market_landscape": "market",
     }
     assert info.json()["pending_nodes"] == [expected[stage]]
     assert info.json()["checkpoint_at"]
@@ -171,10 +170,11 @@ def test_resume_skips_completed_work_and_preserves_history(
         assert model.calls[role] == saved_calls[role], (role, model.calls, saved_calls)
     if stage != "pricing_analysis":
         assert model.calls["pricing_analysis"] == saved_calls["pricing_analysis"]
-    if stage in {"writer", "reviewer", "market_landscape"}:
+    if stage in {"writer", "reviewer"}:
         assert model.calls["swot_analysis"] == saved_calls["swot_analysis"]
     if stage == "market_landscape":
-        assert model.calls["business_model"] == saved_calls["business_model"]
+        assert model.calls["swot_analysis"] == saved_calls["swot_analysis"] + 1
+        assert model.calls["business_model"] == saved_calls["business_model"] + 1
     after = api_client.portal.call(versions)
     assert after[: len(before)] == before
     assert len(after) > len(before)

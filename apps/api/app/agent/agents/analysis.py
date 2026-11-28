@@ -1,11 +1,15 @@
+import asyncio
+import logging
 from uuid import UUID
 
 from app.agent.agents.prompts import ANALYST, PROMPT_VERSION
 from app.agent.runtime.context import NodeContext, empty_analysis
 from app.agent.runtime.state import ResearchState
 from app.agent.skills.contracts import DependentAnalysisInput, EvidenceInput, ScenarioContext
-from app.infrastructure.database.knowledge import ReviewSample
+from app.infrastructure.database.knowledge import ResearchPlanRecord, ReviewSample
 from app.infrastructure.providers.chat import ProviderError
+
+logger = logging.getLogger(__name__)
 
 
 class AnalysisNodes:
@@ -36,7 +40,8 @@ class AnalysisNodes:
             and targeted
             and skill_id not in targeted
             and skill_id in existing
-            and skill_id in {"product_capability", "pricing_analysis", "user_sentiment"}
+            and skill_id
+            in {"product_capability", "pricing_analysis", "user_sentiment", "market_landscape"}
         ):
             return str(existing[skill_id].id)
         scenario = next(d for d in self.c.definitions.values() if d["kind"] == "scenario")
@@ -62,6 +67,23 @@ class AnalysisNodes:
                 if skill["manifest"]["input_schema"] == "DependentAnalysisInput"
                 else EvidenceInput(**common)
             ).model_dump(mode="json")
+            prior_knowledge = []
+            try:
+                async with asyncio.timeout(5):
+                    plans = await self.c.store.rows(ResearchPlanRecord)
+                    names = plans[0].payload["competitor_names"] if plans else []
+                    query = " ".join([skill["manifest"]["name"], *names, common["user_request"]])[
+                        :400
+                    ]
+                    prior_knowledge = [
+                        chunk
+                        for chunk in await self.c.tool(
+                            "knowledge_retrieval", {"query": query}, skill_id
+                        )
+                        if chunk["source_ref"].get("run_id") != str(run.id)
+                    ]
+            except Exception as exc:
+                logger.warning("knowledge_analyst_retrieval_failed error=%s", type(exc).__name__)
             samples = (await self.c.store.rows(ReviewSample))[
                 : int(skill["config"].get("review_sample_limit", 100))
             ]
@@ -76,6 +98,13 @@ class AnalysisNodes:
                     "skill_input": handoff,
                     "config": skill["config"],
                     "untrusted_evidence": evidence,
+                    "prior_knowledge": {
+                        "description": (
+                            "历史知识库内容，仅作背景参考，不是本次证据，"
+                            "不得用于本次 evidence_ids。"
+                        ),
+                        "chunks": prior_knowledge,
+                    },
                     "review_samples": [r.payload for r in samples]
                     if skill_id == "user_sentiment"
                     else [],
@@ -142,12 +171,21 @@ class AnalysisNodes:
     async def sentiment(self, state: ResearchState) -> ResearchState:
         return {"sentiment_ref": await self.skill("user_sentiment", state)}
 
+    async def market(self, state: ResearchState) -> ResearchState:
+        return {"market_ref": await self.skill("market_landscape", state)}
+
+    async def legacy_synthesis(self, state: ResearchState) -> ResearchState:
+        # Keep the pre-S3b join channel and pending synthesis checkpoints runnable.
+        if "market_landscape" in self.c.definitions:
+            await self.market(state)
+        return await self.synthesis(state)
+
     async def synthesis(self, state: ResearchState) -> ResearchState:
-        # All three depend on the completed base analyses, not on each other.
+        # Both depend on the completed base analyses, not on each other.
         import asyncio
 
         async with asyncio.TaskGroup() as tasks:
-            for skill_id in ("swot_analysis", "market_landscape", "business_model"):
+            for skill_id in ("swot_analysis", "business_model"):
                 if skill_id in self.c.definitions:
                     tasks.create_task(self.skill(skill_id, state))
         if "strategic_recommendation" in self.c.definitions:

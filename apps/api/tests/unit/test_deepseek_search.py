@@ -151,3 +151,54 @@ async def test_search_requests_are_shared_bounded_and_rate_limited():
     assert 1 < peak <= 3
     assert starts[-1] - starts[0] >= 1
     assert all(sum(start <= other < start + 1 for other in starts) <= 5 for start in starts)
+
+
+@pytest.mark.parametrize("count", [0, -1, 21])
+def test_search_count_rejects_values_outside_one_to_twenty(count):
+    from pydantic import ValidationError
+
+    from app.agent.tools.registry import SearchArgs
+
+    with pytest.raises(ValidationError):
+        SearchArgs(query="Alpha", count=count)
+
+
+async def test_twenty_results_request_content_and_prefer_bounded_full_text(monkeypatch):
+    from app.agent.tools import registry
+
+    async def safe(url):
+        return httpx.URL(url), "93.184.216.34"
+
+    monkeypatch.setattr(registry, "validate_url", safe)
+
+    async def handler(request):
+        payload = json.loads(request.content)
+        assert payload["count"] == 20 and payload["need_content"] is True
+        return httpx.Response(
+            200,
+            json={
+                "results": [
+                    {
+                        "title": "Controlled fixture",
+                        "url": f"https://controlled.example/{i}",
+                        "summary": "Search summary",
+                        "content": "Full body. " * 2000,
+                        "rerank_score": 2.4,
+                    }
+                    for i in range(25)
+                ]
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        rows = await ToolRegistry(
+            client, Settings(_env_file=None, deepseek3_api_key="fixture")
+        ).execute(
+            "deepseek_search",
+            {"query": "Alpha", "count": 20, "need_content": True},
+            ["deepseek_search"],
+        )
+    assert len(rows) == 20
+    assert all(row["origin"] == "search_content" and len(row["excerpt"]) == 14000 for row in rows)
+    assert rows[0]["excerpt"].startswith("Full body.")
+    assert rows[0]["search_result"]["summary"] == "Search summary"

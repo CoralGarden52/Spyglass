@@ -259,6 +259,7 @@ def test_public_create_runs_real_graph_and_persists_refresh_state(
         "product_capability",
         "pricing_analysis",
         "user_sentiment",
+        "market_landscape",
         "swot_analysis",
     }
     assert report["content"]["sentiment_summary"]["sample_count"] == 1
@@ -271,7 +272,7 @@ def test_public_create_runs_real_graph_and_persists_refresh_state(
     model, tools = controlled_run
     assert model.calls["planner"] == 1 and model.calls["writer"] == 1
     assert tools.search_count >= 3
-    assert model.peak_analysts == 3
+    assert model.peak_analysts == 4
     events_before_cancel = history(api_client, run["id"])
     late_cancel = api_client.post(
         f"/api/v1/runs/{run['id']}/cancel", json={}, headers=headers(api_client)

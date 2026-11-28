@@ -40,7 +40,7 @@ def test_real_graph_persists_parallel_analysis_and_directed_repairs(
         )
         result = await runner.execute(context, prepared.run_id)
         assert result["status"] == "completed"
-        assert model.peak_analysts == 3
+        assert model.peak_analysts == 4
         assert result["review_count"] == 2
         assert result["repair_changed"] is True
         definitions = await ResearchStore(
@@ -77,7 +77,7 @@ def test_real_graph_persists_parallel_analysis_and_directed_repairs(
     assert response.status_code == 200
     report_id = response.json()["data"][0]["id"]
     report = api_client.get(f"/api/v1/reports/{report_id}").json()["data"]
-    assert len(report["content"]["sections"]) == 4
+    assert len(report["content"]["sections"]) == 5
     assert report["run_id"] == str(run_id)
     assert len(report["search_sources"]) == 3
     assert report["search_sources"][0]["result"]["source_confidence"] == 0.86
@@ -198,7 +198,7 @@ def test_run_deadline_stops_models_and_preserves_explicit_missing_core(
         ).execute(context, prepared.run_id)
         assert time.monotonic() - started < 3
         assert result["status"] == "needs_review"
-        assert model.peak_analysts == 3
+        assert model.peak_analysts == 4
         assert model.active_analysts == 0
         store = ResearchStore(api_client.app.state.resources.sessions, context, prepared.run_id)
         assert (await store.run()).error_code == "run_timeout"
@@ -206,6 +206,7 @@ def test_run_deadline_stops_models_and_preserves_explicit_missing_core(
             "product_capability",
             "pricing_analysis",
             "user_sentiment",
+            "market_landscape",
             "swot_analysis",
         }
         assert await store.rows(ReportVersion)

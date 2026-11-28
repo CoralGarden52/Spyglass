@@ -2,7 +2,7 @@ schema_version: 1
 id: finance
 name: 金融行业
 description: 按辖区、主体和客户类型比较支付、信贷、投资、保险及金融软件，统一费用、现金流和保障口径，分析准入、资金操作、服务流程、数据控制及客户选择理由。
-version: 0.5.0
+version: 0.6.0
 kind: scenario
 entrypoint: SKILL.md
 applies_to:
@@ -38,6 +38,5 @@ recommended_advanced:
   standard:
     - business_model
   deep:
-    - market_landscape
     - business_model
     - strategic_recommendation

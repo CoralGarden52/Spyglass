@@ -13,6 +13,7 @@ class ResearchState(TypedDict, total=False):
     product_ref: str | None
     pricing_ref: str | None
     sentiment_ref: str | None
+    market_ref: str | None
     analysis_refs: dict[str, str]
     report_draft_id: str | None
     report_version: int

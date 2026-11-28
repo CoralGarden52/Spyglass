@@ -2,7 +2,7 @@ schema_version: 1
 id: internet_product
 name: 互联网产品
 description: 沿发现、注册、首次价值、重复使用、协作与付费退出比较产品，拆解可用性、增长和留存机制、生态及迁移成本，解释个人和组织客户的选择与升级理由。
-version: 0.5.0
+version: 0.6.0
 kind: scenario
 entrypoint: SKILL.md
 applies_to:
@@ -34,9 +34,7 @@ review_aspects:
   - 价格
 recommended_advanced:
   quick: []
-  standard:
-    - market_landscape
+  standard: []
   deep:
-    - market_landscape
     - business_model
     - strategic_recommendation

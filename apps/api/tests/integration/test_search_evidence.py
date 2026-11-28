@@ -83,3 +83,62 @@ def test_native_metadata_relevance_recency_and_tenant_readback(api_client):
     register(api_client, "other-native@example.com")
     for evidence_id in ids:
         assert api_client.get(f"/api/v1/evidence/{evidence_id}").status_code == 404
+
+
+def test_full_text_is_additional_traceable_tenant_scoped_evidence(api_client):
+    register(api_client)
+    thread_id = thread(api_client)
+    token = api_client.cookies["sg_session"]
+
+    async def exercise():
+        async with api_client.app.state.resources.sessions() as db:
+            context = await AuthService(db, api_client.app.state.settings).resolve(token)
+            prepared = await RunPreparation(db, context, api_client.app.state.skills).prepare(
+                thread_id, RunRequest(user_message="Controlled full-text fixture"), str(uuid4())
+            )
+        store = ResearchStore(api_client.app.state.resources.sessions, context, prepared.run_id)
+        native = SearchResultMetadata(
+            title="CONTROLLED FIXTURE",
+            url="https://example.com/pricing",
+            summary="Identical summary and body",
+            content="Identical summary and body",
+            rerank_score=2.4,
+            authority=4,
+        )
+        ids = []
+        for origin in ["search_summary", "search_content", "web_fetch"]:
+            page = {
+                "url": native.url,
+                "title": native.title,
+                "excerpt": native.summary,
+                "origin": origin,
+                "fetch_url": native.url,
+                "search_query": "Fixture pricing",
+                "competitor_name": "Fixture",
+                "search_result": native.model_dump(mode="json"),
+            }
+            evidence_id = await store.save_source(page, "pricing")
+            assert await store.save_source(page, "pricing") == evidence_id
+            ids.append(str(evidence_id))
+        evidence = await store.evidence()
+        assert len(set(ids)) == len(evidence) == 3
+        assert [row["origin"] for row in evidence] == [
+            "web_fetch",
+            "search_content",
+            "search_summary",
+        ]
+        assert all(row["search_scores"]["rerank_score"] == 2.4 for row in evidence)
+        assert all(row["url"] == native.url for row in evidence)
+        assert {page["origin"] for page in await store.collection_pages()} == {
+            "search_summary",
+            "web_fetch",
+        }
+        return ids
+
+    ids = api_client.portal.call(exercise)
+    for evidence_id in ids:
+        assert api_client.get(f"/api/v1/evidence/{evidence_id}").status_code == 200
+    api_client.post("/api/v1/auth/logout", headers=headers(api_client))
+    register(api_client, "other-body@example.com")
+    for evidence_id in ids:
+        assert api_client.get(f"/api/v1/evidence/{evidence_id}").status_code == 404

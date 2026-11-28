@@ -19,9 +19,9 @@
 
 - 用 React 19 + TypeScript + Vite + TailwindCSS + Zustand + React Router，配合 ReactFlow、ECharts（必要时 D3）、Framer Motion 开发完整 Web UI；用 FastAPI + LangGraph Python + PostgreSQL/pgvector + Redis 实现真实后端。
 - UI 逐页以九张参考原图为唯一视觉依据：工作台、我的调研、调研会话/实时报告、竞品档案、竞争情报、报告中心、技能中心、运行追踪总览和详情。**删除左侧 Sidebar 底部工作空间上方的「场景技能」块；场景技能仅在初始工作台输入框下方展示**，技能中心另行保留正常 Skill 管理。
-- 场景 Skill 恰好六种、单选，默认通用分析；四项基础分析 Skill（产品能力、定价策略、SWOT、用户评价）无论场景/报告模式如何，全部由后端强制执行；增强 Skill MVP 三项（市场格局、商业模式、战略建议）可手动/自动组合，共计 13 个用户可见 Skill。
+- 场景 Skill 恰好六种、单选，默认通用分析；五项基础分析 Skill（产品能力、定价策略、SWOT、用户评价、市场格局）无论场景/报告模式如何，全部由后端强制执行；增强 Skill MVP 两项（商业模式、战略建议）可手动/自动组合，共计 13 个用户可见 Skill。
 - 用户评价分析必须包含评论级正向/负向/中性/混合四分类、方面级情感抽取（同一条 mixed 评论可能在不同维度有不同情感）、真实统计/样本/来源及偏差说明；不能合成真实评论。
-- 使用 LangGraph 构建真实协作流程：Planner + SkillResolver → Collector → Normalizer → Analyst（产品/定价/用户评价 → SWOT/可选增强）→ Writer → Reviewer；Reviewer 按结构化 issues 真正路由回采集/分析/写作节点并比较返工结果。
+- 使用 LangGraph 构建真实协作流程：Planner + SkillResolver → Collector → Normalizer → Analyst（产品/定价/用户评价/市场格局 → SWOT/可选增强）→ Writer → Reviewer；Reviewer 按结构化 issues 真正路由回采集/分析/写作节点并比较返工结果。
 - 实现真实用户与默认个人 Tenant、项目、Thread、Run、Evidence、Claim、ReportVersion、Skill Registry、真实模型/工具调用、SSE 实时事件、取消与历史恢复、报告 PDF 导出、基本安全和测试。
 - 第一个版本使用模块化单体与 LocalRunExecutor，但预留稳定 RunExecutor/ToolRegistry/ModelProvider/Storage Ports；运行状态不与 SSE 请求生命周期绑定；数据库按 Tenant 隔离、同 Thread 活跃 Run 原子串行、不同 Thread State 独立。此为未来多租户/多 Worker/MCP/Harness 的扩展基础，而非提前搭建空壳微服务。
 
@@ -53,17 +53,17 @@
 
 ### Slice 2 — 可配置 Skill 系统
 
-实现 Registry/Loader/Resolver/Validator、Skill Manifest 与 SKILL.md，注册六场景、四 core、三 advanced；支持 `GET /skills` 和配置 API；Skill Center 用真实 Registry 展示分类、版本、启用/必选及详情。工作台场景单选、四 core 只读必选、三 advanced 手动或自动配置；Run 保存 Skill 版本快照，后端阻止绕过 core 必选规则。
+实现 Registry/Loader/Resolver/Validator、Skill Manifest 与 SKILL.md，注册六场景、五 core、两 advanced；支持 `GET /skills` 和配置 API；Skill Center 用真实 Registry 展示分类、版本、启用/必选及详情。工作台场景单选、五 core 只读必选、两 advanced 手动或自动配置；Run 保存 Skill 版本快照，后端阻止绕过 core 必选规则。
 
 **通过门槛**：13 个 Skill 独立加载并被 Schema 校验；六场景单选；直接调用 API 删除 core 被拒绝或自动补回；Skill 版本与工具许可可追踪。
 
 ### Slice 3 — LangGraph 核心研究闭环
 
-在 `agent/runtime` 实现 typed State、Graph、Checkpoint、Executor；Provider 封装 DeepSeek，ToolRegistry 封装 DeepSeek Search/web_fetch/去重/证据检索（2026-10-20 用户指定替换 Bocha；搜索内容使用 summary，保留原生评分和 date）；实现 Planner/Collector/Normalizer/Analyst/Writer/Reviewer，先从产品能力/价格/用户评价的结构化产物生成有来源的 SWOT；按配置调用增强 Skills。Reporter 生成结构化 Sections 和 Evidence/Claim 映射。
+在 `agent/runtime` 实现 typed State、Graph、Checkpoint、Executor；Provider 封装 DeepSeek，ToolRegistry 封装 DeepSeek Search/web_fetch/去重/证据检索（2026-10-20 用户指定替换 Bocha；2026-11-28 S1 保留 summary 并额外摄取搜索正文与安全抓取正文，保留原生评分和 date，按 TECHNICAL.md 第 18 节限制预算与幂等）；实现 Planner/Collector/Normalizer/Analyst/Writer/Reviewer，先从产品能力/价格/用户评价/市场格局的结构化产物生成有来源的 SWOT；按配置调用增强 Skills。Reporter 生成结构化 Sections 和 Evidence/Claim 映射。
 
-为 Reviewer 实现结构化 issues、按 `target` 定向返工、返工计数限制及 `needs_review` 降级；准备真实可复现的缺失证据/错误 Schema fixture。用户评价测试包括评论级四分类、方面级不同情绪、去重与真实分母。根据用户 2026-10-20 补充要求，产品能力/定价/用户评价 LLM 调用必须并发，配置并发上限、单调用超时和 Run 总预算；测试真实重叠和截止时间，不用串行执行独立分析来生成报告。
+为 Reviewer 实现结构化 issues、按 `target` 定向返工、返工计数限制及 `needs_review` 降级；准备真实可复现的缺失证据/错误 Schema fixture。用户评价测试包括评论级四分类、方面级不同情绪、去重与真实分母。根据用户 2026-10-20 补充要求，产品能力/定价/用户评价/市场格局 LLM 调用必须并发，配置并发上限、单调用超时和 Run 总预算；测试真实重叠和截止时间，不用串行执行独立分析来生成报告。
 
-**通过门槛**：后端能从合法任务生成真实报告或显式数据不足；四 core 全部产生有效状态；Reviewer 能真实打回并观察产物变化；Graph 可持久化/检索 checkpoint；无无限循环或无来源的事实断言。
+**通过门槛**：后端能从合法任务生成真实报告或显式数据不足；五 core 全部产生有效状态；Reviewer 能真实打回并观察产物变化；Graph 可持久化/检索 checkpoint；无无限循环或无来源的事实断言。
 
 ### Slice 4 — Run API、SSE 与调研双栏联调
 
@@ -92,7 +92,7 @@
 定价策略和公开用户评价，基于可核验来源分析正向/负向/中性/混合评价，
 按评价方面区分功能、性能、价格、易用性等观点，
 给出每家产品的 SWOT，最后生成带来源的结构化竞品报告。
-场景：按输入选择，默认通用；模式：标准调研；增强：市场格局分析。
+场景：按输入选择，默认通用；模式：标准调研；增强：商业模式分析。
 ```
 
 准备仅用于**测试环境**的受控 Source/Evidence/Review fixtures，覆盖价格缺失、矛盾来源、mixed 评论、Reviewer 返工、用户中途变更任务、SSE 重连和跨租户访问。测试数据界面必须显式标注，不混入正常业务报表。

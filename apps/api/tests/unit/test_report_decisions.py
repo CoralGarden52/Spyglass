@@ -172,12 +172,14 @@ async def test_reviewer_sees_synthesis_only_sources_and_detects_synthesis_only_r
     )
     evidence = [{"id": str(ref), "excerpt": "Original source"}]
     store = SimpleNamespace(
+        run=AsyncMock(return_value=SimpleNamespace(request_json={"mode": "quick"})),
         artifacts=AsyncMock(
             return_value={"pricing_analysis": SimpleNamespace(status="complete", payload={})}
         ),
         evidence=AsyncMock(return_value=evidence),
         rows=AsyncMock(
-            return_value=[SimpleNamespace(version=1, content_json=draft.model_dump(mode="json"))]
+            return_value=[SimpleNamespace(version=1, content_json=draft.model_dump(mode="json"))],
+            side_effect=lambda model: store.rows.return_value if model is ReportVersion else [],
         ),
         review=AsyncMock(),
         save_report=AsyncMock(),

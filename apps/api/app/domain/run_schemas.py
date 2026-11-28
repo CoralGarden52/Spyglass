@@ -4,8 +4,20 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.agent.skills.models import Selection
 from app.domain.research_brief import ResearchBrief
+from app.domain.schemas import Mode, Scenario
+
+
+class RunSelection(BaseModel):
+    """Read frozen selections, including market when it was an optional Skill."""
+
+    model_config = ConfigDict(extra="forbid")
+    mode: Mode = "standard"
+    scenario_skill_id: Scenario = "general_analysis"
+    advanced_skill_ids: list[
+        Literal["market_landscape", "business_model", "strategic_recommendation"]
+    ] = Field(default_factory=list, max_length=3)
+    advanced_skill_selection: Literal["manual", "auto"] = "manual"
 
 
 class RunView(BaseModel):
@@ -20,7 +32,7 @@ class RunView(BaseModel):
     finished_at: datetime | None
     usage_json: dict[str, Any] | None
     report_id: UUID | None = None
-    selection: Selection = Field(default_factory=Selection)
+    selection: RunSelection = Field(default_factory=RunSelection)
     research_brief: ResearchBrief | None = None
 
 

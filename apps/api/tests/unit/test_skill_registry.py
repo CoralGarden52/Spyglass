@@ -7,7 +7,7 @@ from pydantic import ValidationError
 
 from app.agent.skills.contracts import SCHEMAS, Finding, SentimentResult
 from app.agent.skills.loader import SkillValidationError
-from app.agent.skills.models import CORE_IDS, Selection
+from app.agent.skills.models import CORE_IDS, SCENARIO_IDS, Selection
 from app.agent.skills.registry import SkillRegistry
 from app.core.config import ROOT
 
@@ -17,13 +17,16 @@ def test_all_definitions_have_real_contracts_and_content() -> None:
     assert len(registry.all()) == 13
     for item in registry.all():
         assert len(item.instructions) > 200
-        assert item.manifest.version == "0.5.0"
+        assert item.manifest.version == (
+            "0.6.0" if item.manifest.id in (*SCENARIO_IDS, "market_landscape") else "0.5.0"
+        )
         assert len(item.checksum) == 64
         assert SCHEMAS[item.manifest.config_schema]().model_dump()
     assert set(CORE_IDS) == {
         "product_capability",
         "pricing_analysis",
         "user_sentiment",
+        "market_landscape",
         "swot_analysis",
     }
 
@@ -89,7 +92,8 @@ def test_client_cannot_remove_core_or_select_multiple_scenarios() -> None:
     for payload in [
         {"core_skill_ids": []},
         {"scenario_skill_id": ["ai_llm", "finance"]},
-        {"advanced_skill_ids": ["market_landscape", "market_landscape"]},
+        {"advanced_skill_ids": ["business_model", "business_model"]},
+        {"advanced_skill_ids": ["market_landscape"]},
     ]:
         with pytest.raises(ValidationError):
             Selection.model_validate(payload)

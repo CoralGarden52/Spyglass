@@ -152,11 +152,36 @@ class ResearchStore:
             if e.validity_status == "valid"
         ]
         # Native UTC publication dates determine recency; collection time is not publication.
-        return sorted(evidence, key=lambda e: e["search_scores"].get("date") or "", reverse=True)
+        return sorted(
+            evidence,
+            key=lambda e: (
+                e["search_scores"].get("date") or "",
+                {"web_fetch": 2, "search_content": 1}.get(e["origin"], 0),
+            ),
+            reverse=True,
+        )
+
+    async def collection_pages(self) -> list[dict[str, Any]]:
+        """Replay saved search hits, including rejected ones, without another search."""
+        sources = {s.id: s for s in await self.rows(Source)}
+        return [
+            {
+                "url": sources[e.source_id].canonical_url,
+                "title": sources[e.source_id].title,
+                "excerpt": e.excerpt,
+                "origin": sources[e.source_id].origin_type,
+                "category": e.category,
+                **{k: v for k, v in e.locator_json.items() if k not in {"url", "kind"}},
+            }
+            for e in await self.rows(Evidence)
+            if sources[e.source_id].origin_type in {"search_summary", "search_snippet", "web_fetch"}
+        ]
 
     async def save_source(self, page: dict[str, Any], category: str) -> UUID:
         fingerprint = digest([page["url"], page["excerpt"]])
-        source_id = uuid5(self.run_id, "source:" + fingerprint)
+        # Keep historical summary IDs stable while distinguishing identical fetched text.
+        origin = page["origin"] + ":" if page["origin"] in {"search_content", "web_fetch"} else ""
+        source_id = uuid5(self.run_id, "source:" + origin + fingerprint)
         await self.put(
             Source,
             {
@@ -167,6 +192,8 @@ class ResearchStore:
                 "content_hash": fingerprint,
                 "permission_note": "公开检索摘要"
                 if page["origin"] in {"search_snippet", "search_summary"}
+                else "搜索服务返回网页正文；保存受控文本片段"
+                if page["origin"] == "search_content"
                 else "公开页面，已检查 robots；保存受控文本片段",
             },
         )
@@ -198,6 +225,7 @@ class ResearchStore:
                     "kind": page["origin"],
                     "published_at": page.get("published_at"),
                     "competitor_name": page.get("competitor_name"),
+                    **({"fetch_url": page["fetch_url"]} if page["origin"] == "web_fetch" else {}),
                     **(
                         {
                             "search_result": native.model_dump(mode="json"),

@@ -49,6 +49,8 @@ playwright/.cache/
 tmp/
 temp/
 logs/
+.uv-cache/
+githubSpyglass.artifactss3a-pytest-cache/
 *.log
 *.log.*
 *.pid

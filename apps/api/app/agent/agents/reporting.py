@@ -1,3 +1,5 @@
+import asyncio
+import logging
 from typing import Any, Literal, cast
 from uuid import UUID
 
@@ -6,6 +8,7 @@ from pydantic import ValidationError
 from app.agent.agents.prompts import PROMPT_VERSION, REVIEWER, WRITER
 from app.agent.runtime.context import NodeContext
 from app.agent.runtime.contracts import (
+    CompetitiveAssessment,
     Issue,
     PricingComparison,
     ReportAction,
@@ -24,6 +27,50 @@ from app.agent.runtime.state import ResearchState
 from app.infrastructure.database.knowledge import ReportVersion, ResearchPlanRecord, ReviewSample
 from app.infrastructure.providers.chat import ProviderError
 from app.infrastructure.research_store import digest
+
+logger = logging.getLogger(__name__)
+
+
+def assessment_issues(
+    assessment: CompetitiveAssessment | None,
+    mode: str,
+    names: list[str],
+    valid: set[str],
+) -> list[Issue]:
+    if mode == "quick":
+        defect = "快速报告不得输出评分矩阵，应改为有依据的定性竞争总结" if assessment else None
+    elif assessment is None:
+        defect = "标准和深度报告缺少多维度竞争力评估，缺证据的单元格应留空并说明证据不足"
+    elif any(set(row) != set(names) for row in assessment.scores.values()):
+        defect = "评分矩阵必须以统一维度覆盖全部且仅包含本次研究计划中的竞品"
+    else:
+        defect = None
+    if defect:
+        return [
+            Issue(
+                type="schema_error",
+                target="writer",
+                description=defect,
+                repair_request="按报告档位修正 competitive_assessment，保留真实事实与证据缺口",
+            )
+        ]
+    if assessment and any(
+        str(ref) not in valid
+        for row in assessment.scores.values()
+        for cell in row.values()
+        for ref in cell.evidence_ids
+    ):
+        return [
+            Issue(
+                type="missing_evidence",
+                target="writer",
+                description="竞争力评分引用不属于当前运行证据",
+                repair_request=(
+                    "逐格引用本次对应产品和维度的证据，无评分依据时保留 null 并说明证据不足"
+                ),
+            )
+        ]
+    return []
 
 
 class ReportingNodes:
@@ -47,7 +94,9 @@ class ReportingNodes:
             sections.append(
                 ReportSection(
                     skill_id=key,
-                    heading=skill["manifest"]["name"],
+                    heading="市场概况与竞争格局"
+                    if key == "market_landscape"
+                    else skill["manifest"]["name"],
                     status=artifact.status if artifact else "insufficient_evidence",
                     claims=[
                         ReportClaim.model_validate({k: v for k, v in c.items() if k != "skill_id"})
@@ -85,6 +134,7 @@ class ReportingNodes:
             executive_summary=plan.executive_summary if plan else None,
             key_findings=plan.key_findings if plan else [],
             actions=plan.actions if plan else [],
+            competitive_assessment=plan.competitive_assessment if plan else None,
         )
 
     async def writer(self, state: ResearchState) -> ResearchState:
@@ -93,6 +143,10 @@ class ReportingNodes:
         evidence = await self.c.store.evidence()
         plans = await self.c.store.rows(ResearchPlanRecord)
         names = plans[0].payload["competitor_names"] if plans else []
+        request = (await self.c.store.run()).request_json
+        if request is None:
+            raise ValueError("run_request_missing")
+        mode = request.get("mode", "standard")
         plan = None
         writer_error = None
         try:
@@ -102,7 +156,8 @@ class ReportingNodes:
                 {
                     "artifacts": {k: v.payload for k, v in artifacts.items()},
                     "untrusted_evidence": evidence,
-                    "request": (await self.c.store.run()).request_json,
+                    "request": request,
+                    "mode": mode,
                     "competitor_names": names,
                     "repair": state.get("review_result"),
                 },
@@ -115,6 +170,10 @@ class ReportingNodes:
             if selected != expected or len(outline.sections) != len(expected):
                 raise ProviderError("schema_error:writer_references")
             valid = {UUID(e["id"]) for e in evidence}
+            if outline.competitive_assessment is not None and assessment_issues(
+                outline.competitive_assessment, mode, names, {str(ref) for ref in valid}
+            ):
+                raise ProviderError("schema_error:writer_assessment")
             if any(c["evidence_ids"] for c in claims) and outline.executive_summary is None:
                 raise ProviderError("schema_error:writer_references")
             synthesis: list[ReportAction | ReportParagraph | PricingComparison] = [
@@ -154,6 +213,7 @@ class ReportingNodes:
                 executive_summary=outline.executive_summary,
                 key_findings=outline.key_findings,
                 actions=outline.actions,
+                competitive_assessment=outline.competitive_assessment,
                 sections=[
                     SectionPlan(
                         skill_id=s.skill_id,
@@ -174,15 +234,54 @@ class ReportingNodes:
         draft = await self.build_draft(plan)
         report_id = await self.c.store.save_report(draft, state.get("review_count", 0))
         versions = await self.c.store.rows(ReportVersion)
+        version = max(v.version for v in versions)
+        knowledge = getattr(self.c, "knowledge", None)
+        if knowledge is not None:
+            try:
+                async with asyncio.timeout(5):
+                    paragraphs = [draft.executive_summary] if draft.executive_summary else []
+                    paragraphs.extend(draft.key_findings)
+                    text = [paragraph.statement for paragraph in paragraphs]
+                    for action in draft.actions:
+                        text.extend(
+                            [
+                                action.target_user,
+                                action.problem,
+                                action.action,
+                                action.expected_impact,
+                                action.success_metric,
+                                action.tradeoff,
+                            ]
+                        )
+                    for report_section in draft.sections:
+                        text.extend(paragraph.statement for paragraph in report_section.narrative)
+                        text.extend(claim.statement for claim in report_section.claims)
+                    await knowledge.ingest(
+                        self.c.store.context.tenant_id,
+                        "\n\n".join(text),
+                        source_kind="report",
+                        source_ref={
+                            "run_id": str(self.c.store.run_id),
+                            "report_id": str(report_id),
+                            "version": version,
+                            "title": draft.title,
+                        },
+                    )
+            except Exception as exc:
+                logger.warning("knowledge_report_ingest_failed error=%s", type(exc).__name__)
         return {
             "report_draft_id": str(report_id),
             "writer_error": writer_error,
-            "report_version": max(v.version for v in versions),
+            "report_version": version,
         }
 
     async def reviewer(self, state: ResearchState) -> ResearchState:
         artifacts = await self.c.store.artifacts()
         evidence = await self.c.store.evidence()
+        request = (await self.c.store.run()).request_json
+        if request is None:
+            raise ValueError("run_request_missing")
+        mode = request.get("mode", "standard")
         valid = {e["id"] for e in evidence}
         versions = await self.c.store.rows(ReportVersion)
         # Failure cleanup can append a partial report after the Writer checkpoint.
@@ -191,10 +290,34 @@ class ReportingNodes:
         source = next((v for v in versions if v.version == version), None)
         if version is not None and source is None:
             raise ValueError("writer_report_version_missing")
-        draft = ReportDraft.model_validate(
-            (source if source is not None else max(versions, key=lambda v: v.version)).content_json
-        )
+        content = (
+            source if source is not None else max(versions, key=lambda v: v.version)
+        ).content_json
+        assessment_error = False
+        try:
+            draft = ReportDraft.model_validate(content)
+        except ValidationError as exc:
+            if any(error["loc"][0] != "competitive_assessment" for error in exc.errors()):
+                raise
+            # An invalid persisted matrix is a review defect, not a failed Run.
+            assessment_error = True
+            draft = ReportDraft.model_validate({**content, "competitive_assessment": None})
         issues = []
+        plans = await self.c.store.rows(ResearchPlanRecord)
+        names = plans[0].payload["competitor_names"] if plans else []
+        if assessment_error:
+            issues.append(
+                Issue(
+                    type="schema_error",
+                    target="writer",
+                    description="竞争力评估的维度、分数依据、权重或评分方法不符合 Schema",
+                    repair_request=(
+                        "统一比较矩阵与权重，披露评分方法；无证据时用 null 并明确证据不足"
+                    ),
+                )
+            )
+        else:
+            issues.extend(assessment_issues(draft.competitive_assessment, mode, names, valid))
         if state.get("writer_error"):
             issues.append(
                 Issue(
@@ -261,7 +384,7 @@ class ReportingNodes:
 
             check(artifact.payload)
         expected = {k for k, d in self.c.definitions.items() if d["kind"] != "scenario"}
-        if {s.skill_id for s in draft.sections} != expected:
+        if {s.skill_id for s in draft.sections} != expected or len(draft.sections) != len(expected):
             issues.append(
                 Issue(
                     type="schema_error",
@@ -319,7 +442,22 @@ class ReportingNodes:
                     repair_request="依据本次真实检索结果修正结论、成本口径与行动建议引用",
                 )
             )
+        seen_paragraphs: set[str] = set()
         for section in draft.sections:
+            for paragraph in section.narrative:
+                statement = "".join(paragraph.statement.split())
+                if statement in seen_paragraphs:
+                    issues.append(
+                        Issue(
+                            type="schema_error",
+                            target="writer",
+                            skill_id=section.skill_id,
+                            description="报告正文存在重复段落，未提供新的比较或商业判断",
+                            repair_request="删除同节或跨节重复正文，按本节职责补充有证据的信息增量",
+                        )
+                    )
+                    break
+                seen_paragraphs.add(statement)
             if any(
                 str(ref) not in valid
                 for paragraph in section.narrative
@@ -350,6 +488,13 @@ class ReportingNodes:
                 for ref in paragraph.evidence_ids
             }
         )
+        if draft.competitive_assessment:
+            cited.update(
+                str(ref)
+                for row in draft.competitive_assessment.scores.values()
+                for cell in row.values()
+                for ref in cell.evidence_ids
+            )
         try:
             verdict = ReviewVerdict.model_validate(
                 await self.c.call(
@@ -359,6 +504,9 @@ class ReportingNodes:
                         "report": draft.model_dump(
                             mode="json", exclude={"sections": {"__all__": {"analysis"}}}
                         ),
+                        "request": request,
+                        "mode": mode,
+                        "competitor_names": names,
                         "sentiment_reviews": observations,
                         "untrusted_evidence": [e for e in evidence if e["id"] in cited],
                         "prior_review": state.get("review_result"),
@@ -397,6 +545,7 @@ class ReportingNodes:
                 else None,
                 "key_findings": [p.model_dump(mode="json") for p in draft.key_findings],
                 "actions": [a.model_dump(mode="json") for a in draft.actions],
+                "competitive_assessment": content.get("competitive_assessment"),
                 "sections": [
                     {
                         "skill": s.skill_id,

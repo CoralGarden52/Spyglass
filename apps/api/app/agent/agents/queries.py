@@ -13,6 +13,8 @@ CORE_CATEGORIES: tuple[Literal["product", "pricing", "review"], ...] = (
     "pricing",
     "review",
 )
+MAX_SEARCHES = 80
+SEARCHES_PER_DIRECTION = {"quick": 1, "standard": 2, "deep": 3}
 
 
 def search_direction_key(task: SearchTask) -> str:
@@ -20,7 +22,9 @@ def search_direction_key(task: SearchTask) -> str:
         raise ValueError("search_direction_requires_competitor")
     identity = " ".join(task.competitor_name.casefold().split())
     value = (identity + "\0" + task.category).encode()
-    return "search-direction:" + hashlib.sha256(value).hexdigest()
+    key = "search-direction:" + hashlib.sha256(value).hexdigest()
+    # Slot zero retains the key used by existing Runs; wording never resets a slot.
+    return key if task.search_index == 0 else key + ":" + str(task.search_index)
 
 
 def scope_query(query: str, category: str, as_of: date, brief: ResearchBrief) -> str:
@@ -40,7 +44,13 @@ def scope_query(query: str, category: str, as_of: date, brief: ResearchBrief) ->
 
 
 def default_query(
-    name: str, category: str, scenario: str, as_of: date, brief: ResearchBrief | None = None
+    name: str,
+    category: str,
+    scenario: str,
+    as_of: date,
+    brief: ResearchBrief | None = None,
+    *,
+    search_index: int = 0,
 ) -> str:
     identity = "AI software" if scenario == "ai_llm" else "product"
     terms = {
@@ -52,7 +62,19 @@ def default_query(
     if brief is not None:
         terms["review"] = "user reviews feedback"
         terms["market"] = "market competitors news"
-    tail = " " + identity + " " + terms[category]
+    if search_index:
+        variants = {
+            "product": ("integrations API limitations", "release notes technical documentation"),
+            "pricing": ("enterprise pricing usage limits", "billing overages regional pricing"),
+            "review": ("user complaints reliability support", "user experiences pros cons"),
+            "market": ("market positioning competitors", "industry partnerships news"),
+        }
+        term = variants[category][search_index - 1]
+        if brief is None and category in {"review", "market"}:
+            term += " after:" + (as_of - timedelta(days=365)).isoformat()
+    else:
+        term = terms[category]
+    tail = " " + identity + " " + term
     if brief is not None:
         tail = " " + scope_query(tail, category, as_of, brief)
     # Reserve the semantic suffix rather than truncating away the category/date.
@@ -69,7 +91,7 @@ def coverage_searches(
     *,
     brief: ResearchBrief | None = None,
 ) -> list[SearchTask]:
-    # Mode changes analysis depth, never the number of searches for one direction.
+    per_direction = SEARCHES_PER_DIRECTION[mode]
     names = list({name.strip().casefold(): name.strip() for name in names}.values())
     candidates: list[SearchTask] = []
     for task in collection.searches if collection else []:
@@ -97,25 +119,49 @@ def coverage_searches(
                 task.model_copy(update={"query": query, "competitor_name": matched[0]})
             )
     selected: list[SearchTask] = []
-    used: set[tuple[str | None, str]] = set()
-    for category in CORE_CATEGORIES:
-        for name in names:
-            candidate = next(
-                (t for t in candidates if t.category == category and t.competitor_name == name),
-                None,
+    used_queries: dict[tuple[str, str], set[str]] = {}
+    # Fix the allowed slots before reading optional model queries, so replanning
+    # cannot shift the 80-search window and admit a different set of extra slots.
+    slots: list[tuple[int, Literal["product", "pricing", "review", "market"], str]] = [
+        (index, category, name)
+        for index in range(per_direction)
+        for category in CORE_CATEGORIES
+        for name in names
+    ]
+    if mode != "quick":
+        slots.extend((index, "market", name) for index in range(per_direction) for name in names)
+    for search_index, category, name in slots[:MAX_SEARCHES]:
+        used = used_queries.setdefault((name, category), set())
+        candidate = next(
+            (
+                t
+                for t in candidates
+                if t.category == category
+                and t.competitor_name == name
+                and t.query.casefold() not in used
+            ),
+            None,
+        )
+        if category == "market" and candidate is None:
+            continue
+        query = (
+            candidate.query
+            if candidate
+            else next(
+                query
+                for index in range(per_direction)
+                if (
+                    query := default_query(
+                        name, category, scenario, as_of, brief, search_index=index
+                    )
+                ).casefold()
+                not in used
             )
-            task = candidate or SearchTask(
-                query=default_query(name, category, scenario, as_of, brief),
-                category=category,
-                competitor_name=name,
+        )
+        selected.append(
+            SearchTask(
+                query=query, category=category, competitor_name=name, search_index=search_index
             )
-            selected.append(task)
-            used.add((task.competitor_name, task.category))
-    for task in candidates:
-        if len(selected) >= 40:
-            break
-        direction = (task.competitor_name, task.category)
-        if mode != "quick" and task.category == "market" and direction not in used:
-            selected.append(task)
-            used.add(direction)
+        )
+        used.add(query.casefold())
     return selected

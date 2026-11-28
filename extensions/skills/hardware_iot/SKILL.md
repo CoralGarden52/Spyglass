@@ -1,6 +1,6 @@
 # 硬件与智能设备
 
-版本：0.5.0 · 协议：schema_version 1
+版本：0.6.0 · 协议：schema_version 1
 
 ## 业务目标
 

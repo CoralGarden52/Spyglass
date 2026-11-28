@@ -4,7 +4,13 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.domain.schemas import Mode, Scenario
 
-CORE_IDS = ("product_capability", "pricing_analysis", "user_sentiment", "swot_analysis")
+CORE_IDS = (
+    "product_capability",
+    "pricing_analysis",
+    "user_sentiment",
+    "market_landscape",
+    "swot_analysis",
+)
 SCENARIO_IDS = (
     "general_analysis",
     "ecommerce",
@@ -13,11 +19,11 @@ SCENARIO_IDS = (
     "ai_llm",
     "finance",
 )
-ADVANCED_IDS = ("market_landscape", "business_model", "strategic_recommendation")
+ADVANCED_IDS = ("business_model", "strategic_recommendation")
 TOOL_WHITELIST = frozenset(
     {"deepseek_search", "bocha_search", "web_fetch", "evidence_search", "knowledge_retrieval"}
 )
-AdvancedID = Literal["market_landscape", "business_model", "strategic_recommendation"]
+AdvancedID = Literal["business_model", "strategic_recommendation"]
 SkillKind = Literal["scenario", "core", "advanced"]
 
 
@@ -48,7 +54,7 @@ class Selection(BaseModel):
     model_config = ConfigDict(extra="forbid")
     mode: Mode = "standard"
     scenario_skill_id: Scenario = "general_analysis"
-    advanced_skill_ids: list[AdvancedID] = Field(default_factory=list, max_length=3)
+    advanced_skill_ids: list[AdvancedID] = Field(default_factory=list, max_length=2)
     advanced_skill_selection: Literal["manual", "auto"] = "manual"
 
     @field_validator("advanced_skill_ids")

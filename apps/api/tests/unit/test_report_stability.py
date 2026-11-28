@@ -150,10 +150,12 @@ async def test_truncated_analysis_is_directed_back_to_analyst_even_when_model_re
     )
     store = SimpleNamespace(
         artifacts=AsyncMock(return_value={"product_capability": artifact}),
+        run=AsyncMock(return_value=SimpleNamespace(request_json={"mode": "quick"})),
         evidence=AsyncMock(return_value=[]),
         claims=AsyncMock(return_value=[]),
         rows=AsyncMock(
-            return_value=[SimpleNamespace(version=1, content_json=draft.model_dump(mode="json"))]
+            return_value=[SimpleNamespace(version=1, content_json=draft.model_dump(mode="json"))],
+            side_effect=lambda model: store.rows.return_value if model is ReportVersion else [],
         ),
         review=AsyncMock(),
         save_report=AsyncMock(),

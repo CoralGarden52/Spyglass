@@ -1,13 +1,13 @@
 # Spyglass Skills
 
-当前目录注册 13 个独立版本化 Skill：6 scenario、4 core、3 advanced。写作治理版本为 **0.5.0**，保留 `schema_version: 1`。各 Skill 聚焦行业和业务方法；运行时统一注入结论先行、依据清晰、行动明确的写作规则。manifest 的工具权限、依赖与自动选择规则不变。
+当前目录注册 13 个独立版本化 Skill：6 scenario、5 core、2 advanced。写作治理基线为 **0.5.0**；S3b 将市场格局及六个场景升为 **0.6.0**，保留 `schema_version: 1`。各 Skill 聚焦行业和业务方法；运行时统一注入结论先行、依据清晰、行动明确的写作规则。市场格局在三档模式均为必选，场景增强推荐仅保留商业模式和战略建议；工具权限与依赖不变。
 
 ## 文件与运行时关系
 
 - 子目录 `SKILL.md` 是被加载、持久化和冻结的实际指令。输入、输出与配置类型映射在 `apps/api/app/agent/skills/contracts.py`。
 - 根级 [SKILL.md](SKILL.md) 是 Competitive Brief 总参考，本轮同步写作规范；其定位、传播、内容缺口和战卡方法融入对应技能。它不是第 14 个注册项。
 - Planner 确定用户请求对象，Collector 规划采集；场景指导在这两个角色中复用时，仍服从 ResearchPlan/CollectionPlan。Analyst 同时接收冻结的完整场景正文、当前分析 Skill 和 scenario_context，行业方法参与各节分析与返工。
-- 产品、价格、用户评价并行，汇合后按依赖执行 SWOT/增强项；Reviewer 可以退回 Collector/Analyst/Writer。模板中的完整报告、图表、RICE、实验卡和战卡是分析思路，不能作为未声明的 JSON 字段输出。
+- 产品、价格、用户评价、市场格局并行，汇合后按依赖执行 SWOT/增强项；Reviewer 可以退回 Collector/Analyst/Writer。模板中的完整报告、图表、RICE、实验卡和战卡是分析思路，不能作为未声明的 JSON 字段输出。
 
 ## 本次内容增强
 
@@ -51,7 +51,7 @@
 
 运行中的 API 在启动时加载文件目录；部署新版或重启 API 后，技能接口登记新版本。已保存旧版本配置的工作空间会显示 `migration_required`，须在技能中心确认参数并保存后参与新计划；不直接改写租户配置。历史定义以数据库快照为准，不能把本次方法资料当历史运行中已经使用的来源。
 
-场景仍为单选，四项核心不可关闭；增强项支持手选和按场景/模式的 `manifest_rules`。本次没有新增角色、修改 query 的程序规则、接入 SEO/社媒工具，也没有实现总模板描述的定时监控。
+场景仍为单选，五项核心不可关闭；增强项支持手选和按场景/模式的 `manifest_rules`。本次没有新增角色、修改 query 的程序规则、接入 SEO/社媒工具，也没有实现总模板描述的定时监控。
 
 ## 验证
 

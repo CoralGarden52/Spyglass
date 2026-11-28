@@ -2,19 +2,47 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID, uuid4
 
+from pgvector.sqlalchemy import VECTOR
 from sqlalchemy import (
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
+    Index,
     String,
     Text,
     UniqueConstraint,
     func,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.infrastructure.database.base import Base
+
+
+class KnowledgeChunk(Base):
+    """Tenant-owned knowledge shared across runs; never inherits RunEntity."""
+
+    __tablename__ = "knowledge_chunks"
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    tenant_id: Mapped[UUID] = mapped_column(ForeignKey("tenants.id"), index=True)
+    chunk_index: Mapped[int] = mapped_column()
+    chunk_text: Mapped[str] = mapped_column(Text)
+    search_text: Mapped[str] = mapped_column(TSVECTOR)
+    embedding: Mapped[list[float] | None] = mapped_column(VECTOR(1024))
+    source_kind: Mapped[str] = mapped_column(String(32))
+    source_ref_json: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    content_hash: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "content_hash", name="uq_knowledge_chunks_tenant_content"),
+        Index("ix_knowledge_chunks_search_text", "search_text", postgresql_using="gin"),
+        Index(
+            "ix_knowledge_chunks_embedding",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+        ),
+    )
 
 
 def run_constraints() -> tuple[Any, ...]:

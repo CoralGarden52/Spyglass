@@ -3,6 +3,7 @@
 import asyncio
 from collections import Counter
 from typing import Any
+from uuid import UUID
 
 from app.agent.runtime.contracts import ModelInput, ModelReply
 from app.agent.tools.registry import ToolRegistry
@@ -70,6 +71,31 @@ def report_synthesis(ref: str | None) -> dict[str, Any]:
     }
 
 
+def competitive_assessment(names: list[str], ref: str | None) -> dict[str, Any]:
+    """Synthetic ratings for contract tests only; not research results."""
+    return {
+        "dimensions": ["产品能力", "定价"],
+        "scores": {
+            dimension: {
+                name: {
+                    "score": 3 if ref else None,
+                    "evidence_ids": [ref] if ref else [],
+                    "explanation": f"{name} synthetic fixture supports this rating"
+                    if ref
+                    else f"{name} 证据不足，未检索到可比资料",
+                }
+                for name in names
+            }
+            for dimension in ["产品能力", "定价"]
+        },
+        "weights": {"产品能力": 0.6, "定价": 0.4},
+        "methodology": "CONTROLLED SYNTHETIC FIXTURE. 0-5, higher is better: 0 no supported "
+        "capability, 3 meets the fixture task, 5 fully meets advanced tasks. Product/pricing "
+        "weights 0.6/0.4 reflect workflow priority. Compare the fixture edition at source "
+        "observation time. Missing evidence leaves null scores; no overall rank is computed.",
+    }
+
+
 class ControlledTools(ToolRegistry):
     def __init__(self) -> None:
         self.search_count = 0
@@ -80,10 +106,14 @@ class ControlledTools(ToolRegistry):
         arguments: dict[str, Any],
         allowed: list[str],
         evidence: list[dict[str, Any]] | None = None,
+        *,
+        tenant_id: UUID | None = None,
     ) -> list[dict[str, Any]]:
         if name not in allowed:
             raise PermissionError("tool_not_permitted")
-        if name in {"evidence_search", "knowledge_retrieval"}:
+        if name == "knowledge_retrieval":
+            return []
+        if name == "evidence_search":
             return evidence or []
         if name == "web_fetch":
             return []
@@ -311,6 +341,11 @@ class ControlledModel:
                 if self.calls["writer"]
                 else "Incomplete fixture report",
                 **report_synthesis(detail["id"] if detail else None),
+                "competitive_assessment": competitive_assessment(
+                    call.context["competitor_names"], detail["id"] if detail else None
+                )
+                if call.context["mode"] != "quick"
+                else None,
                 "sections": [
                     {
                         "skill_id": key,

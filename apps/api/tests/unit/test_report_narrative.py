@@ -100,12 +100,14 @@ async def test_reviewer_reads_narrative_sources_and_detects_a_prose_only_repair(
     )
     evidence = [{"id": str(ref), "excerpt": "Original source for the narrative."}]
     store = SimpleNamespace(
+        run=AsyncMock(return_value=SimpleNamespace(request_json={"mode": "quick"})),
         artifacts=AsyncMock(
             return_value={"product_capability": SimpleNamespace(status="complete", payload={})}
         ),
         evidence=AsyncMock(return_value=evidence),
         rows=AsyncMock(
-            return_value=[SimpleNamespace(version=1, content_json=draft.model_dump(mode="json"))]
+            return_value=[SimpleNamespace(version=1, content_json=draft.model_dump(mode="json"))],
+            side_effect=lambda model: store.rows.return_value if model is ReportVersion else [],
         ),
         review=AsyncMock(),
         save_report=AsyncMock(),

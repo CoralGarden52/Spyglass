@@ -57,6 +57,7 @@ def build_graph(
     collection = CollectionNodes(context)
     analysis = AnalysisNodes(context)
     reporting = ReportingNodes(context, max_repairs)
+    market_is_core = context.definitions.get("market_landscape", {}).get("kind") == "core"
     graph = StateGraph(ResearchState)
     for name, node in [
         ("planner", collection.planner),
@@ -67,7 +68,8 @@ def build_graph(
         ("product", analysis.product),
         ("pricing", analysis.pricing),
         ("sentiment", analysis.sentiment),
-        ("synthesis", analysis.synthesis),
+        ("market", analysis.market),
+        ("synthesis", analysis.synthesis if market_is_core else analysis.legacy_synthesis),
         ("writer", reporting.writer),
         ("reviewer", reporting.reviewer),
     ]:
@@ -81,9 +83,13 @@ def build_graph(
     graph.add_edge("resolver", "collector")
     graph.add_edge("collector", "normalizer")
     graph.add_edge("normalizer", "analyse")
-    for name in ("product", "pricing", "sentiment"):
+    analyses = ["product", "pricing", "sentiment", "market"]
+    if not market_is_core:
+        # Preserve the original join channel for pre-S3b frozen checkpoints.
+        analyses.remove("market")
+    for name in analyses:
         graph.add_edge("analyse", name)
-    graph.add_edge(["product", "pricing", "sentiment"], "synthesis")
+    graph.add_edge(analyses, "synthesis")
     graph.add_edge("synthesis", "writer")
     graph.add_edge("writer", "reviewer")
     graph.add_conditional_edges(

@@ -49,6 +49,13 @@ class MemoryCollectionStore:
     async def evidence(self):
         return self.saved
 
+    async def collection_pages(self):
+        return [
+            page
+            for page in self.saved
+            if page.get("origin") in {"search_summary", "search_snippet", "web_fetch"}
+        ]
+
     async def save_source(self, page, category):
         self.saved.append({"id": str(len(self.saved)), "category": category, **page})
 
@@ -181,7 +188,7 @@ def test_unverified_site_domain_is_not_used_and_large_plan_is_bounded() -> None:
     large = coverage_searches(
         [f"Brand{i}" for i in range(10)], None, "deep", "general_analysis", date(2026, 10, 21)
     )
-    assert len(large) == 30
+    assert len(large) == 80
 
 
 async def test_low_relevance_summaries_do_not_trigger_paid_rewrites() -> None:
@@ -197,7 +204,12 @@ async def test_low_relevance_summaries_do_not_trigger_paid_rewrites() -> None:
             {
                 "url": "https://controlled.example",
                 "excerpt": "irrelevant sport result",
-                "search_result": {"rerank_score": 0.4, "summary": "irrelevant sport result"},
+                "search_result": {
+                    "title": "Controlled irrelevant fixture",
+                    "url": "https://controlled.example",
+                    "rerank_score": 0.4,
+                    "summary": "irrelevant sport result",
+                },
             }
         ]
 
@@ -234,8 +246,10 @@ def test_model_review_query_keeps_entity_context_and_bounded_recent_date() -> No
     assert "2099" not in reviews[0]
 
 
-@pytest.mark.parametrize("mode,expected", [("quick", 6), ("standard", 8), ("deep", 8)])
-def test_query_variants_share_one_product_direction_budget(mode, expected) -> None:
+@pytest.mark.parametrize(
+    "mode,expected,limit", [("quick", 6, 1), ("standard", 16, 2), ("deep", 24, 3)]
+)
+def test_query_variants_share_bounded_product_direction_slots(mode, expected, limit) -> None:
     from collections import Counter
 
     from app.agent.agents.queries import coverage_searches
@@ -253,7 +267,18 @@ def test_query_variants_share_one_product_direction_budget(mode, expected) -> No
     )
     counts = Counter((task.competitor_name.casefold(), task.category) for task in tasks)
     assert len(tasks) == expected
-    assert set(counts.values()) == {1}
+    assert set(counts.values()) == {limit}
+    assert (
+        len({(task.competitor_name, task.category, task.search_index) for task in tasks})
+        == expected
+    )
+    for name, category in counts:
+        queries = [
+            task.query.casefold()
+            for task in tasks
+            if task.competitor_name.casefold() == name and task.category == category
+        ]
+        assert len(set(queries)) == limit
 
 
 @pytest.mark.parametrize("outcome", ["empty", "failed", "low_relevance"])
@@ -290,5 +315,58 @@ async def test_collector_reentry_reuses_attempts_even_without_usable_results(out
         else:
             with pytest.raises(ProviderError, match="^collection_unavailable$"):
                 await CollectionNodes(context).collector(state)
-    assert len(queries) == 3
+    assert len(queries) == 9
     assert planning_calls == 1
+
+
+@pytest.mark.parametrize("mode,limit", [("quick", 1), ("standard", 2), ("deep", 3)])
+def test_fallback_subqueries_are_distinct_and_slot_keys_survive_replanning(mode, limit):
+    from app.agent.agents.queries import coverage_searches, search_direction_key
+
+    tasks = coverage_searches(["Alpha"], None, mode, "ai_llm", date(2026, 11, 28))
+    assert len(tasks) == 3 * limit
+    assert len({search_direction_key(task) for task in tasks}) == len(tasks)
+    assert all(len(task.query) <= 128 for task in tasks)
+    assert all("AI software" in task.query for task in tasks)
+    for task in tasks:
+        rephrased = task.model_copy(update={"query": "new wording", "competitor_name": " ALPHA "})
+        assert search_direction_key(task) == search_direction_key(rephrased)
+    for category in ["product", "pricing", "review"]:
+        assert len({task.query for task in tasks if task.category == category}) == limit
+
+
+def test_search_plan_contract_and_total_budget_reject_unbounded_expansion():
+    from pydantic import ValidationError
+
+    from app.agent.agents.queries import coverage_searches
+
+    task = {"query": "Alpha product", "category": "product"}
+    assert len(CollectionPlan(searches=[task] * 80).searches) == 80
+    with pytest.raises(ValidationError):
+        CollectionPlan(searches=[task] * 81)
+    tasks = coverage_searches(
+        [f"Brand{i}" for i in range(100)], None, "deep", "general_analysis", date(2026, 11, 28)
+    )
+    assert len(tasks) == 80
+
+
+def test_optional_market_queries_cannot_shift_the_runs_allowed_slot_window():
+    from app.agent.agents.queries import coverage_searches, search_direction_key
+
+    names = [f"Brand{i}" for i in range(7)]
+    plans = [None] + [
+        CollectionPlan(
+            searches=[
+                {"query": f"{name} market subtopic {index}", "category": "market"}
+                for name in subset
+                for index in range(3)
+            ]
+        )
+        for subset in [names, names[::2], names[1::2]]
+    ]
+    keys = set()
+    for plan in plans:
+        tasks = coverage_searches(names, plan, "deep", "general_analysis", date(2026, 11, 28))
+        assert len(tasks) <= 80
+        keys.update(search_direction_key(task) for task in tasks)
+    assert len(keys) == 80

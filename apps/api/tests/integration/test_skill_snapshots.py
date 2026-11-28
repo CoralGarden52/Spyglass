@@ -7,12 +7,15 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
+import yaml
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError
 
-from app.agent.skills.contracts import schema_document
-from app.agent.skills.models import Selection
+from app.agent.agents.collection import CollectionNodes
+from app.agent.runtime.context import NodeContext
+from app.agent.skills.contracts import SCHEMAS, schema_document
+from app.agent.skills.models import SCENARIO_IDS, Selection
 from app.agent.skills.registry import SkillRegistry
 from app.application.auth import AuthService
 from app.application.run_preparation import RunPreparation, RunRequest
@@ -21,9 +24,119 @@ from app.domain.errors import DomainError
 from app.infrastructure.database.research import Message, Run
 from app.infrastructure.database.skills import SkillVersion
 from app.infrastructure.research_store import ResearchStore
+from app.infrastructure.skill_repository import SkillRepository
 from tests.integration.test_skills import headers, register
 
 pytestmark = pytest.mark.integration
+
+
+@pytest.mark.parametrize("crlf", [False, True])
+@pytest.mark.parametrize("include_market", [False, True])
+def test_s3b_catalogue_preserves_old_versions_and_frozen_run_checksums(
+    api_client: TestClient, crlf: bool, include_market: bool
+) -> None:
+    register(api_client)
+    thread_id = thread(api_client)
+    token = api_client.cookies["sg_session"]
+    registry = api_client.app.state.skills
+
+    async def exercise():
+        async with api_client.app.state.resources.sessions() as db:
+            context = await AuthService(db, api_client.app.state.settings).resolve(token)
+            prepared = await RunPreparation(db, context, registry).prepare(
+                thread_id, RunRequest(user_message="S3b historical snapshot fixture"), str(uuid4())
+            )
+            historical = {}
+            for skill_id in (*SCENARIO_IDS, "market_landscape"):
+                manifest = registry.get(skill_id).manifest.model_dump(mode="json")
+                manifest["version"] = "0.5.0"
+                if skill_id == "market_landscape":
+                    manifest["kind"] = "advanced"
+                else:
+                    rules = manifest["recommended_advanced"]
+                    if skill_id not in {"ecommerce", "finance"}:
+                        rules["standard"] = ["market_landscape"]
+                    rules["deep"].insert(0, "market_landscape")
+                directory = ROOT / "extensions/skills" / skill_id
+                guidance = (
+                    (directory / "SKILL.md")
+                    .read_text("utf-8")
+                    .replace("版本：0.6.0", "版本：0.5.0")
+                )
+                raw = yaml.safe_dump(manifest, allow_unicode=True, sort_keys=False)
+                if crlf:
+                    raw, guidance = raw.replace("\n", "\r\n"), guidance.replace("\n", "\r\n")
+                schemas = [
+                    schema_document(manifest[key])
+                    for key in ("input_schema", "output_schema", "config_schema")
+                ]
+                checksum = hashlib.sha256(
+                    raw.encode()
+                    + b"\0"
+                    + guidance.encode()
+                    + b"\0"
+                    + json.dumps(schemas, sort_keys=True, ensure_ascii=False).encode()
+                ).hexdigest()
+                row = SkillVersion(
+                    id=skill_id,
+                    version="0.5.0",
+                    kind=manifest["kind"],
+                    manifest_checksum=checksum,
+                    instructions=guidance,
+                    is_system_required=False,
+                    metadata_json={
+                        "manifest": manifest,
+                        "input_json_schema": schemas[0],
+                        "output_json_schema": schemas[1],
+                        "config_json_schema": schemas[2],
+                        "default_config": SCHEMAS[manifest["config_schema"]]().model_dump(),
+                    },
+                )
+                db.add(row)
+                historical[skill_id] = row
+            await db.flush()
+            run = await db.get(Run, prepared.run_id)
+            snapshots = []
+            for item in prepared.skills:
+                if item.id == "market_landscape" and not include_market:
+                    continue
+                snapshot = item.model_dump(mode="json")
+                if item.id in historical:
+                    row = historical[item.id]
+                    snapshot.update(
+                        version=row.version, kind=row.kind, manifest_checksum=row.manifest_checksum
+                    )
+                    if row.kind == "advanced":
+                        snapshot.update(selection_source="manual", selection_reason="Legacy choice")
+                snapshots.append(snapshot)
+            run.skills_snapshot_json = snapshots
+            run.request_json = {
+                **run.request_json,
+                "advanced_skill_ids": ["market_landscape"] if include_market else [],
+            }
+            catalogue = await SkillRepository(db, context).ensure_catalogue(registry)
+            assert all(catalogue[key].version == "0.6.0" for key in historical)
+            assert await db.scalar(select(func.count()).select_from(SkillVersion)) == 20
+            await db.commit()
+            for key, row in historical.items():
+                stored = await db.get(SkillVersion, (key, "0.5.0"))
+                assert stored.manifest_checksum == row.manifest_checksum
+                assert stored.instructions == row.instructions
+                assert stored.metadata_json == row.metadata_json
+        store = ResearchStore(api_client.app.state.resources.sessions, context, prepared.run_id)
+        definitions = await store.definitions()
+        assert ("market_landscape" in definitions) is include_market
+        assert all(item["version"] == "0.5.0" for item in definitions.values())
+        node_context = NodeContext(store, None, None, definitions)
+        assert await CollectionNodes(node_context).resolver({}) == {"status": "running"}
+        return prepared.run_id
+
+    run_id = api_client.portal.call(exercise)
+    response = api_client.get(f"/api/v1/runs/{run_id}")
+    assert response.status_code == 200, response.text
+    assert response.json()["data"]["selection"]["advanced_skill_ids"] == (
+        ["market_landscape"] if include_market else []
+    )
 
 
 def thread(client: TestClient) -> UUID:
@@ -92,7 +205,7 @@ def test_legacy_crlf_catalogue_loads_without_rewriting_history_or_breaking_runs(
         definitions = await ResearchStore(
             api_client.app.state.resources.sessions, context, prepared.run_id
         ).definitions()
-        assert len(definitions) == 5
+        assert len(definitions) == 6
         assert all("\r\n" in item["instructions"] for item in definitions.values())
 
     api_client.portal.call(prepare_and_check)
@@ -104,7 +217,7 @@ def test_snapshot_is_atomic_frozen_and_idempotent(api_client: TestClient) -> Non
     token = api_client.cookies["sg_session"]
     request = RunRequest(
         user_message="Synthetic test request",
-        **Selection(advanced_skill_ids=["market_landscape"]).model_dump(),
+        **Selection(advanced_skill_ids=["business_model"]).model_dump(),
     )
     key = str(uuid4())
 
@@ -116,14 +229,16 @@ def test_snapshot_is_atomic_frozen_and_idempotent(api_client: TestClient) -> Non
 
     first = api_client.portal.call(prepare)
     api_client.patch(
-        "/api/v1/skills/market_landscape/config",
+        "/api/v1/skills/business_model/config",
         json={"enabled": False, "expected_revision": 0},
         headers=headers(api_client),
     ).raise_for_status()
     replay = api_client.portal.call(prepare)
     assert replay == first
-    assert len(first.skills) == 6
-    assert all(s.version == "0.5.0" for s in first.skills)
+    assert len(first.skills) == 7
+    assert all(
+        s.version == api_client.app.state.skills.get(s.id).manifest.version for s in first.skills
+    )
 
     async def inspect():
         async with api_client.app.state.resources.sessions() as db:

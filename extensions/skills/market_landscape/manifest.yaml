@@ -2,8 +2,8 @@ schema_version: 1
 id: market_landscape
 name: 市场格局分析
 description: 按客户任务、预算、地区和期间界定市场，比较参与者、替代方案、定位、渠道及五力压力，区分规模与传播信号，识别有需求依据的细分机会和竞争动向。
-version: 0.5.0
-kind: advanced
+version: 0.6.0
+kind: core
 entrypoint: SKILL.md
 applies_to:
   - analyst

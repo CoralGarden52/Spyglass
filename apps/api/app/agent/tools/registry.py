@@ -1,6 +1,9 @@
+from __future__ import annotations
+
 import asyncio
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
+from uuid import UUID
 
 import httpx
 from pydantic import BaseModel, Field, ValidationError
@@ -11,10 +14,13 @@ from app.core.config import Settings
 from app.domain.search import SearchResultMetadata
 from app.infrastructure.providers.chat import ProviderError, bounded_body
 
+if TYPE_CHECKING:
+    from app.infrastructure.knowledge_store import KnowledgeStore
+
 
 class SearchArgs(Contract):
     query: str = Field(min_length=1, max_length=128, pattern=r"\S")
-    count: int = Field(default=5, ge=1, le=5)
+    count: int = Field(default=5, ge=1, le=20)
     need_content: bool = False
 
 
@@ -27,6 +33,8 @@ class RetrievalArgs(Contract):
 
 
 class ToolRegistry:
+    knowledge: KnowledgeStore | None = None
+
     schemas: dict[str, type[BaseModel]] = {
         "deepseek_search": SearchArgs,
         "web_fetch": FetchArgs,
@@ -34,8 +42,14 @@ class ToolRegistry:
         "knowledge_retrieval": RetrievalArgs,
     }
 
-    def __init__(self, client: httpx.AsyncClient, settings: Settings):
+    def __init__(
+        self,
+        client: httpx.AsyncClient,
+        settings: Settings,
+        knowledge: KnowledgeStore | None = None,
+    ):
         self.client, self.settings = client, settings
+        self.knowledge = knowledge
         self.fetcher = SafeFetcher(client)
         self.search_gate = asyncio.Semaphore(3)
         self.search_clock = asyncio.Lock()
@@ -47,6 +61,8 @@ class ToolRegistry:
         arguments: dict[str, Any],
         allowed: list[str],
         evidence: list[dict[str, Any]] | None = None,
+        *,
+        tenant_id: UUID | None = None,
     ) -> list[dict[str, Any]]:
         # Legacy immutable snapshots retain their old logical tool permission.
         # The compatibility name always resolves to DeepSeek; no Bocha adapter exists.
@@ -56,6 +72,12 @@ class ToolRegistry:
             raise PermissionError("tool_not_permitted")
         parsed = self.schemas[canonical].model_validate(arguments)
         if isinstance(parsed, RetrievalArgs):
+            if canonical == "knowledge_retrieval":
+                if tenant_id is None:
+                    raise PermissionError("knowledge_tenant_required")
+                if self.knowledge is None:
+                    raise ProviderError("knowledge_unconfigured")
+                return await self.knowledge.search(tenant_id, parsed.query)
             # Evidence is supplied by the tenant-scoped repository, never a global cache.
             return [
                 e
@@ -109,8 +131,8 @@ class ToolRegistry:
                 {
                     "url": str(validated.copy_with(fragment=None)),
                     "title": hit.title[:500],
-                    "excerpt": hit.summary[:6000],
-                    "origin": "search_summary",
+                    "excerpt": hit.content[:14000] if hit.content.strip() else hit.summary[:6000],
+                    "origin": "search_content" if hit.content.strip() else "search_summary",
                     "published_at": hit.date.isoformat() if hit.date else None,
                     "search_result": hit.model_dump(mode="json"),
                     "search_query": parsed.query,

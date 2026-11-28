@@ -1,13 +1,22 @@
 import asyncio
+import logging
 from datetime import UTC, datetime
+from typing import Any
+from urllib.parse import urldefrag
 from uuid import UUID, uuid5
 
 from app.agent.agents.prompts import COLLECTOR, NORMALIZER, PLANNER, PROMPT_VERSION
-from app.agent.agents.queries import coverage_searches, search_direction_key
+from app.agent.agents.queries import (
+    MAX_SEARCHES,
+    SEARCHES_PER_DIRECTION,
+    coverage_searches,
+    search_direction_key,
+)
 from app.agent.runtime.context import NodeContext
 from app.agent.runtime.contracts import CollectionPlan, NormalizedBundle, ResearchPlan, SearchTask
 from app.agent.runtime.state import ResearchState
 from app.domain.research_brief import ResearchBrief
+from app.domain.search import SearchResultMetadata
 from app.infrastructure.database.events import ToolCall
 from app.infrastructure.database.knowledge import (
     CompetitorProfile,
@@ -17,10 +26,45 @@ from app.infrastructure.database.knowledge import (
 from app.infrastructure.providers.chat import ProviderError
 from app.infrastructure.research_store import digest
 
+logger = logging.getLogger(__name__)
+
 
 class CollectionNodes:
     def __init__(self, context: NodeContext):
         self.c = context
+
+    async def ingest_evidence(self, evidence: list[dict[str, Any]]) -> None:
+        knowledge = getattr(self.c, "knowledge", None)
+        if knowledge is None:
+            return
+        try:
+            # Bound the whole optional batch, so an outage cannot exhaust the Run budget.
+            async with asyncio.timeout(5):
+                for item in evidence:
+                    scores = item["search_scores"]
+                    try:
+                        await knowledge.ingest(
+                            self.c.store.context.tenant_id,
+                            item["excerpt"],
+                            source_kind="evidence",
+                            source_ref={
+                                "run_id": str(self.c.store.run_id),
+                                "evidence_id": item["id"],
+                                "url": item["url"],
+                                "category": item["category"],
+                                "competitor_name": item["locator"].get("competitor_name"),
+                                "origin": item["origin"],
+                                "published_at": scores.get("date"),
+                                "rerank_score": scores.get("rerank_score"),
+                                "authority": scores.get("authority"),
+                            },
+                        )
+                    except Exception as exc:
+                        logger.warning(
+                            "knowledge_evidence_ingest_failed error=%s", type(exc).__name__
+                        )
+        except Exception as exc:
+            logger.warning("knowledge_evidence_batch_failed error=%s", type(exc).__name__)
 
     async def planner(self, state: ResearchState) -> ResearchState:
         run = await self.c.store.run()
@@ -56,11 +100,20 @@ class CollectionNodes:
 
     async def resolver(self, state: ResearchState) -> ResearchState:
         # Frozen database definitions were integrity-checked before compilation.
-        required = {"product_capability", "pricing_analysis", "user_sentiment", "swot_analysis"}
-        if (
-            not required <= self.c.definitions.keys()
-            or sum(d["kind"] == "scenario" for d in self.c.definitions.values()) != 1
-        ):
+        required = {
+            "product_capability",
+            "pricing_analysis",
+            "user_sentiment",
+            "market_landscape",
+            "swot_analysis",
+        }
+        scenarios = [d for d in self.c.definitions.values() if d["kind"] == "scenario"]
+        if len(scenarios) != 1:
+            raise ValueError("invalid_frozen_skills")
+        # Pre-S3b Runs keep their original optional market selection when resumed.
+        if tuple(map(int, scenarios[0]["version"].split("."))) < (0, 6, 0):
+            required.remove("market_landscape")
+        if not required <= self.c.definitions.keys():
             raise ValueError("invalid_frozen_skills")
         return {"status": "running"}
 
@@ -74,17 +127,78 @@ class CollectionNodes:
         raw_brief = (plan.get("request") or {}).get("research_brief")
         brief = ResearchBrief.model_validate(raw_brief) if raw_brief is not None else None
         attempted = {call.idempotency_key for call in await self.c.store.rows(ToolCall)}
+        budget_left = max(
+            0, MAX_SEARCHES - sum(key.startswith("search-direction:") for key in attempted)
+        )
+        saved_pages = await self.c.store.collection_pages()
+        fetched = {
+            page["fetch_url"]: [{"url": page["url"], "text": page["excerpt"]}]
+            for page in saved_pages
+            if page["origin"] == "web_fetch"
+        }
+        fetch_locks: dict[str, asyncio.Lock] = {}
+
+        async def enrich(page: dict[str, Any], category: str) -> None:
+            if page.get("search_result") is None:
+                return
+            native = SearchResultMetadata.model_validate(page["search_result"])
+            content = native.content.strip()
+            if content:
+                await self.c.store.save_source(
+                    {**page, "origin": "search_content", "excerpt": content[:14000]}, category
+                )
+            # DeepSeek has no completeness flag. Shorter-than-summary bodies, bodies
+            # under 200 characters and explicit truncation markers require a safe fetch.
+            incomplete = (
+                len(content) < max(200, len(native.summary.strip()))
+                or content == native.summary.strip()
+                or content.lower().endswith(("...", "…", "[truncated]", "[截断]"))
+            )
+            if not native.high_quality or not incomplete:
+                return
+            url = urldefrag(page["url"])[0]
+            key = "web-fetch:" + digest(url)
+            async with fetch_locks.setdefault(url, asyncio.Lock()):
+                if url not in fetched:
+                    if key in attempted:
+                        return
+                    attempted.add(key)
+                    try:
+                        fetched[url] = await self.c.tool(
+                            "web_fetch", {"url": url}, scenario["id"], idempotency_key=key
+                        )
+                    except ProviderError:
+                        # A rejected/failed fetch consumes its slot; keep the search evidence.
+                        fetched[url] = []
+                for result in fetched[url]:
+                    if result["text"].strip():
+                        await self.c.store.save_source(
+                            {
+                                **page,
+                                "url": result["url"],
+                                "excerpt": result["text"][:14000],
+                                "origin": "web_fetch",
+                                "fetch_url": url,
+                            },
+                            category,
+                        )
+
+        # A pause after saving a search hit must still allow its unattempted fetch.
+        for page in saved_pages:
+            if page["origin"] in {"search_summary", "search_snippet"}:
+                await enrich(page, page["category"])
         remaining = [
             task
             for task in coverage_searches(
                 plan["competitor_names"], None, mode, scenario["id"], as_of, brief=brief
             )
             if search_direction_key(task) not in attempted
-        ]
+        ][:budget_left]
         if not remaining:
             evidence = await self.c.store.evidence()
             if not evidence:
                 raise ProviderError("collection_unavailable")
+            await self.ingest_evidence(evidence)
             return {"evidence_ids": [e["id"] for e in evidence]}
         try:
             raw = await self.c.call(
@@ -95,17 +209,23 @@ class CollectionNodes:
                     "repair": previous.get("issues", []),
                     "as_of_utc": as_of.isoformat(),
                     "search_policy": {
-                        "max_per_product_direction": 1,
+                        "max_per_product_direction": SEARCHES_PER_DIRECTION[mode],
+                        "max_total_searches": MAX_SEARCHES,
+                        "remaining_search_budget": budget_left,
                         "retry_empty_results": False,
                         "remaining_core_directions": [
-                            {"competitor_name": t.competitor_name, "category": t.category}
+                            {
+                                "competitor_name": t.competitor_name,
+                                "category": t.category,
+                                "search_index": t.search_index,
+                            }
                             for t in remaining
                         ],
                         "allow_market": mode != "quick",
                     },
                 },
                 CollectionPlan,
-                version="collector-" + PROMPT_VERSION,
+                version="collector-evidence-s1-" + PROMPT_VERSION,
             )
             collection = CollectionPlan.model_validate(raw)
         except ProviderError:
@@ -117,7 +237,7 @@ class CollectionNodes:
                 plan["competitor_names"], collection, mode, scenario["id"], as_of, brief=brief
             )
             if search_direction_key(task) not in attempted
-        ]
+        ][:budget_left]
         gate = asyncio.Semaphore(3)
 
         async def collect(task: SearchTask) -> None:
@@ -125,21 +245,36 @@ class CollectionNodes:
                 try:
                     pages = await self.c.tool(
                         "deepseek_search",
-                        {"query": task.query, "count": 5},
+                        {"query": task.query, "count": 20, "need_content": True},
                         scenario["id"],
                         idempotency_key=search_direction_key(task),
                     )
-                    for page in pages:
-                        await self.c.store.save_source(
-                            {**page, "competitor_name": task.competitor_name}, task.category
-                        )
                 except ProviderError:
                     return
+                summaries = []
+                for page in pages:
+                    native = page.get("search_result")
+                    summary = {
+                        **page,
+                        "competitor_name": task.competitor_name,
+                        **(
+                            {"excerpt": native["summary"][:6000], "origin": "search_summary"}
+                            if native is not None
+                            else {}
+                        ),
+                    }
+                    await self.c.store.save_source(summary, task.category)
+                    summaries.append(summary)
+                # Save the whole search batch before a slow fetch can be interrupted.
+                for summary in summaries:
+                    await enrich(summary, task.category)
 
         await asyncio.gather(*(collect(task) for task in searches))
-        if not await self.c.store.evidence():
+        evidence = await self.c.store.evidence()
+        if not evidence:
             raise ProviderError("collection_unavailable")
-        return {"evidence_ids": [e["id"] for e in await self.c.store.evidence()]}
+        await self.ingest_evidence(evidence)
+        return {"evidence_ids": [e["id"] for e in evidence]}
 
     async def normalizer(self, state: ResearchState) -> ResearchState:
         evidence = await self.c.store.evidence()

@@ -2,7 +2,7 @@ schema_version: 1
 id: hardware_iot
 name: 硬件与智能设备
 description: 按具体型号、固件和环境比较设备、网关、应用与云服务，分析性能、离线任务、互操作、安装、更新和售后，以持有期总成本判断家庭采购和企业部署价值。
-version: 0.5.0
+version: 0.6.0
 kind: scenario
 entrypoint: SKILL.md
 applies_to:
@@ -34,9 +34,7 @@ review_aspects:
   - 可靠性
 recommended_advanced:
   quick: []
-  standard:
-    - market_landscape
+  standard: []
   deep:
-    - market_landscape
     - business_model
     - strategic_recommendation

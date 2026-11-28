@@ -15,7 +15,7 @@ def validate_registry(definitions: list[Definition]) -> None:
         item.manifest.kind != expected[item.manifest.id] for item in definitions
     ):
         raise SkillValidationError(
-            "Registry must contain exactly six scenarios, four core and three advanced"
+            "Registry must contain exactly six scenarios, five core and two advanced"
         )
     visiting: set[str] = set()
     visited: set[str] = set()

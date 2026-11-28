@@ -1,5 +1,6 @@
 from datetime import datetime
-from typing import Any, Literal, Protocol, Self
+from math import isclose
+from typing import Annotated, Any, Literal, Protocol, Self
 from uuid import UUID
 
 from pydantic import Field, model_validator
@@ -59,10 +60,11 @@ class SearchTask(Contract):
     query: str = Field(min_length=1, max_length=128, pattern=r"\S")
     category: Literal["product", "pricing", "review", "market"]
     competitor_name: str | None = Field(default=None, max_length=200)
+    search_index: int = Field(default=0, ge=0, le=2)
 
 
 class CollectionPlan(Contract):
-    searches: list[SearchTask] = Field(max_length=40)
+    searches: list[SearchTask] = Field(max_length=80)
 
 
 class ProfileDraft(Contract):
@@ -145,6 +147,43 @@ class ReportAction(Contract):
     evidence_ids: list[UUID] = Field(min_length=1)
 
 
+class CompetitiveScore(Contract):
+    score: float | None = Field(default=None, ge=0, le=5, allow_inf_nan=False, strict=True)
+    evidence_ids: list[UUID] = Field(default_factory=list)
+    explanation: str = Field(min_length=1, max_length=1000, pattern=r"\S")
+
+    @model_validator(mode="after")
+    def require_score_basis(self) -> Self:
+        if self.score is not None and not self.evidence_ids:
+            raise ValueError("competitive_score_requires_evidence")
+        if self.score is None and "证据不足" not in self.explanation:
+            raise ValueError("unscored_cell_requires_insufficient_evidence_explanation")
+        return self
+
+
+class CompetitiveAssessment(Contract):
+    dimensions: list[str] = Field(min_length=1, max_length=10)
+    scores: dict[str, dict[str, CompetitiveScore]]
+    weights: dict[str, Annotated[float, Field(ge=0, le=1, allow_inf_nan=False, strict=True)]]
+    methodology: str = Field(min_length=1, max_length=4000, pattern=r"\S")
+
+    @model_validator(mode="after")
+    def require_comparable_matrix(self) -> Self:
+        dimensions = set(self.dimensions)
+        if len(dimensions) != len(self.dimensions) or any(not d.strip() for d in dimensions):
+            raise ValueError("competitive_dimensions_must_be_distinct_and_nonempty")
+        if set(self.scores) != dimensions or set(self.weights) != dimensions:
+            raise ValueError("competitive_matrix_and_weights_must_cover_dimensions")
+        if not isclose(sum(self.weights.values()), 1, rel_tol=0, abs_tol=1e-6):
+            raise ValueError("competitive_weights_must_sum_to_one")
+        products = set(self.scores[self.dimensions[0]])
+        if not 1 <= len(products) <= 6 or any(not name.strip() for name in products):
+            raise ValueError("competitive_matrix_requires_named_products")
+        if any(set(row) != products for row in self.scores.values()):
+            raise ValueError("competitive_matrix_must_compare_the_same_products")
+        return self
+
+
 class SectionPlan(Contract):
     skill_id: str
     claim_ids: list[UUID]
@@ -158,6 +197,7 @@ class WritingPlan(Contract):
     executive_summary: ReportParagraph | None = None
     key_findings: list[ReportParagraph] = Field(default_factory=list, max_length=3)
     actions: list[ReportAction] = Field(default_factory=list, max_length=3)
+    competitive_assessment: CompetitiveAssessment | None = None
 
 
 class OutlineSection(Contract):
@@ -174,6 +214,7 @@ class WritingOutline(Contract):
     executive_summary: ReportParagraph | None
     key_findings: list[ReportParagraph] = Field(max_length=3)
     actions: list[ReportAction] = Field(max_length=3)
+    competitive_assessment: CompetitiveAssessment | None = None
 
 
 class ReportClaim(Contract):
@@ -204,3 +245,4 @@ class ReportDraft(Contract):
     executive_summary: ReportParagraph | None = None
     key_findings: list[ReportParagraph] = Field(default_factory=list, max_length=3)
     actions: list[ReportAction] = Field(default_factory=list, max_length=3)
+    competitive_assessment: CompetitiveAssessment | None = None

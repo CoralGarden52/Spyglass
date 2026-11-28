@@ -4,7 +4,13 @@ import pytest
 from fastapi.testclient import TestClient
 
 pytestmark = pytest.mark.integration
-CORE = {"product_capability", "pricing_analysis", "user_sentiment", "swot_analysis"}
+CORE = {
+    "product_capability",
+    "pricing_analysis",
+    "user_sentiment",
+    "market_landscape",
+    "swot_analysis",
+}
 
 
 def test_config_retry_ignores_json_object_key_order(api_client: TestClient) -> None:
@@ -45,7 +51,7 @@ def test_registry_exposes_thirteen_validated_skills(api_client: TestClient) -> N
     assert len(rows) == 13
     assert {
         kind: sum(row["kind"] == kind for row in rows) for kind in ["scenario", "core", "advanced"]
-    } == {"scenario": 6, "core": 4, "advanced": 3}
+    } == {"scenario": 6, "core": 5, "advanced": 2}
     detail = api_client.get("/api/v1/skills/user_sentiment").json()["data"]
     assert detail["version"] == "0.5.0"
     assert len(detail["manifest_checksum"]) == 64
@@ -62,7 +68,7 @@ def test_resolution_always_includes_core_and_only_one_scenario(api_client: TestC
             json={
                 "mode": mode,
                 "scenario_skill_id": "ai_llm",
-                "advanced_skill_ids": ["market_landscape"],
+                "advanced_skill_ids": ["business_model"],
                 "advanced_skill_selection": "manual",
             },
             headers=headers(api_client),
@@ -72,12 +78,13 @@ def test_resolution_always_includes_core_and_only_one_scenario(api_client: TestC
         assert {item["id"] for item in plan["skills"] if item["kind"] == "core"} == CORE
         assert [item["id"] for item in plan["skills"] if item["kind"] == "scenario"] == ["ai_llm"]
         assert [item["id"] for item in plan["skills"] if item["kind"] == "advanced"] == [
-            "market_landscape"
+            "business_model"
         ]
     for payload in [
         {"scenario_skill_id": ["ai_llm", "finance"]},
         {"core_skill_ids": []},
         {"advanced_skill_ids": ["swot_analysis"]},
+        {"advanced_skill_ids": ["market_landscape"]},
     ]:
         assert (
             api_client.post(
@@ -111,18 +118,18 @@ def test_config_is_tenant_isolated_idempotent_and_revisioned(api_client: TestCli
     key = str(uuid4())
     payload = {"enabled": False, "expected_revision": 0}
     response = api_client.patch(
-        "/api/v1/skills/market_landscape/config", json=payload, headers=headers(api_client, key)
+        "/api/v1/skills/business_model/config", json=payload, headers=headers(api_client, key)
     )
     assert response.status_code == 200
     assert response.json()["data"]["revision"] == 1
     assert response.json()["data"]["enabled"] is False
     replay = api_client.patch(
-        "/api/v1/skills/market_landscape/config", json=payload, headers=headers(api_client, key)
+        "/api/v1/skills/business_model/config", json=payload, headers=headers(api_client, key)
     )
     assert replay.json() == response.json()
     assert (
         api_client.patch(
-            "/api/v1/skills/market_landscape/config",
+            "/api/v1/skills/business_model/config",
             json={"enabled": True, "expected_revision": 0},
             headers=headers(api_client, key),
         ).status_code
@@ -130,7 +137,7 @@ def test_config_is_tenant_isolated_idempotent_and_revisioned(api_client: TestCli
     )
     assert (
         api_client.patch(
-            "/api/v1/skills/market_landscape/config",
+            "/api/v1/skills/business_model/config",
             json={"enabled": True, "expected_revision": 0},
             headers=headers(api_client),
         ).status_code
@@ -139,15 +146,15 @@ def test_config_is_tenant_isolated_idempotent_and_revisioned(api_client: TestCli
     assert (
         api_client.post(
             "/api/v1/skills/resolve",
-            json={"advanced_skill_ids": ["market_landscape"]},
+            json={"advanced_skill_ids": ["business_model"]},
             headers=headers(api_client),
         ).status_code
         == 409
     )
     api_client.post("/api/v1/auth/logout", headers=headers(api_client))
     register(api_client, "other-skills@example.com")
-    assert api_client.get("/api/v1/skills/market_landscape").json()["data"]["enabled"] is True
-    assert api_client.get("/api/v1/skills/market_landscape").json()["data"]["revision"] == 0
+    assert api_client.get("/api/v1/skills/business_model").json()["data"]["enabled"] is True
+    assert api_client.get("/api/v1/skills/business_model").json()["data"]["revision"] == 0
 
 
 def test_skills_endpoints_require_authentication_and_write_security(api_client: TestClient) -> None:

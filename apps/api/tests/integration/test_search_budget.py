@@ -23,8 +23,9 @@ pytestmark = pytest.mark.integration
 
 
 @pytest.mark.parametrize("outcome", ["completed", "empty", "failed"])
+@pytest.mark.parametrize("search_index", [0, 1, 2])
 def test_direction_is_reserved_before_call_and_survives_new_contexts(
-    api_client: TestClient, outcome: str
+    api_client: TestClient, outcome: str, search_index: int
 ) -> None:
     register(api_client)
     thread_id = thread(api_client)
@@ -53,9 +54,21 @@ def test_direction_is_reserved_before_call_and_survives_new_contexts(
         tools = CountingTools()
         store = ResearchStore(api_client.app.state.resources.sessions, context, first.run_id)
         task = SearchTask(
-            query="Alpha official pricing", category="pricing", competitor_name="Alpha"
+            query="Alpha official pricing",
+            category="pricing",
+            competitor_name="Alpha",
+            search_index=search_index,
         )
         key = search_direction_key(task)
+        assert (
+            len(
+                {
+                    search_direction_key(task.model_copy(update={"search_index": index}))
+                    for index in range(3)
+                }
+            )
+            == 3
+        )
         same_direction = task.model_copy(
             update={"query": "Alpha enterprise plans and quotas", "competitor_name": " ALPHA "}
         )

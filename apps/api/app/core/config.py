@@ -44,6 +44,10 @@ class Settings(BaseSettings):
     run_timeout_seconds: int = Field(default=240, ge=30, le=900)
     research_max_repairs: int = Field(default=2, ge=0, le=4)
     local_run_capacity: int = Field(default=2, ge=1, le=8)
+    embedding_base_url: str = ""
+    embedding_api_key: SecretStr = SecretStr("")
+    embedding_model: str = ""
+    embedding_dimensions: int = Field(default=1024, ge=16, le=8192)
 
     @property
     def active_model_key(self) -> SecretStr:

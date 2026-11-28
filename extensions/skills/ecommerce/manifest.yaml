@@ -2,7 +2,7 @@ schema_version: 1
 id: ecommerce
 name: 电商行业
 description: 按买家、商家及平台角色分析商品发现、结算、履约、售后与经营工具，在相同订单条件下比较完整费用、现金流、渠道依赖和交易体验，明确适用品类与规模。
-version: 0.5.0
+version: 0.6.0
 kind: scenario
 entrypoint: SKILL.md
 applies_to:
@@ -37,6 +37,5 @@ recommended_advanced:
   standard:
     - business_model
   deep:
-    - market_landscape
     - business_model
     - strategic_recommendation
