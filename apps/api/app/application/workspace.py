@@ -14,6 +14,7 @@ from app.domain.workspace_schemas import (
     WorkspaceSummary,
 )
 from app.infrastructure.competitor_repository import CompetitorRepository
+from app.infrastructure.desensitize import desensitize_data
 from app.infrastructure.workspace_analytics import WorkspaceAnalytics
 from app.infrastructure.workspace_repository import WorkspaceRepository
 
@@ -66,4 +67,5 @@ class WorkspaceService:
         return await self.repository.traces(q, status, limit, offset, days, mode)
 
     async def trace(self, run_id: UUID) -> TraceResponse:
-        return await self.repository.trace(run_id)
+        trace = await self.repository.trace(run_id)
+        return TraceResponse.model_validate(desensitize_data(trace.model_dump()))

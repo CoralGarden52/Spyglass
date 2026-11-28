@@ -19,6 +19,7 @@ from app.domain.schemas import (
     ThreadResult,
     ThreadView,
 )
+from app.infrastructure.desensitize import desensitize_data
 from app.infrastructure.research_repository import ResearchRepository
 
 
@@ -96,4 +97,11 @@ class ResearchService:
     async def messages(self, thread_id: UUID) -> MessageList:
         await self.thread(thread_id)
         rows = await self.repository.messages(thread_id)
-        return MessageList(data=[MessageView.model_validate(row) for row in rows])
+        return MessageList(
+            data=[
+                MessageView.model_validate(row).model_copy(
+                    update={"content_json": desensitize_data(row.content_json)}
+                )
+                for row in rows
+            ]
+        )

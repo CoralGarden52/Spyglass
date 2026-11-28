@@ -1,0 +1,104 @@
+.report-quote-button {
+  position: fixed;
+  z-index: 55;
+  min-height: 44px;
+  max-width: calc(100vw - 16px);
+  box-shadow: 0 4px 16px #17211d22;
+}
+.workspace-dialog:has(.report-question) {
+  width: min(720px, calc(100vw - 32px));
+  max-width: none;
+  max-height: calc(100dvh - 32px);
+  padding: 0;
+}
+.workspace-dialog:has(.report-question)::backdrop {
+  backdrop-filter: none;
+}
+.report-question {
+  padding: 24px;
+  overflow-wrap: anywhere;
+}
+.report-question .icon-button,
+.report-question .primary-button,
+.report-question summary,
+.report-question a {
+  min-height: 44px;
+}
+.report-question .icon-button {
+  min-width: 44px;
+}
+.report-question summary {
+  cursor: pointer;
+  padding: 12px 0;
+}
+.question-quote,
+.question-citations details {
+  border-bottom: 1px solid #e6eae8;
+  margin-bottom: 16px;
+}
+.report-question blockquote {
+  margin: 0 0 16px;
+  padding: 12px 16px;
+  max-height: 180px;
+  overflow: auto;
+  border-left: 3px solid #0c5b3d;
+  background: #f7f9f8;
+  white-space: pre-wrap;
+  line-height: 1.8;
+}
+.report-question label {
+  display: block;
+  margin-bottom: 10px;
+  font-weight: 600;
+}
+.report-question textarea {
+  width: 100%;
+  padding: 12px;
+  border: 1px solid #dbe3de;
+  border-radius: 9px;
+  font-size: 16px;
+  resize: vertical;
+}
+.report-question .center-actions {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+.question-answer > p {
+  white-space: pre-wrap;
+  line-height: 1.9;
+}
+.report-question button,
+.report-question summary,
+.report-question a {
+  transition:
+    transform 150ms ease,
+    opacity 150ms ease;
+}
+.report-question button:not(:disabled):active,
+.report-question summary:active,
+.report-question a:active {
+  transform: scale(0.98);
+}
+.session-report .report-document-layout {
+  display: block;
+}
+.session-report .document-outline {
+  display: none;
+}
+.session-report .document-paper {
+  padding: 24px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .report-question button,
+  .report-question summary,
+  .report-question a {
+    transition: none;
+    transform: none;
+  }
+}
+@media print {
+  .report-quote-button,
+  .workspace-dialog:has(.report-question) {
+    display: none;
+  }
+}

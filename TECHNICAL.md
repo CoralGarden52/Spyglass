@@ -378,7 +378,7 @@ MVP 实现有界、进程内 `LocalRunExecutor`；不能把 FastAPI `BackgroundT
 }
 ```
 
-规范事件：`run.started`、`run.resumed`、`plan.updated`、`agent.started`、`agent.completed`、`tool.started`、`tool.completed`、`message.delta`、`evidence.added`、`report.updated`、`review.failed`、`run.interrupted`、`run.completed`、`run.failed`、`run.cancelled`。所有持久关键事件应先写 DB 再向订阅者可见；断线凭 `Last-Event-ID` / `after_seq` 重放，恢复后继续 live stream。实时逐 Token delta 可以选定明确的批量/持久化策略，但必须保证重连后的**最终消息正确**、不重复拼接。前端必须按 `event_id`/seq 去重。
+规范事件：`run.started`、`run.resumed`、`plan.updated`、`agent.started`、`agent.completed`、`tool.started`、`tool.completed`、`model.started`、`model.delta`、`model.completed`、`message.delta`、`evidence.added`、`report.updated`、`review.failed`、`run.interrupted`、`run.completed`、`run.failed`、`run.cancelled`。所有持久关键事件应先写 DB 再向订阅者可见；断线凭 `Last-Event-ID` / `after_seq` 重放，恢复后继续 live stream。模型 delta 按第 24 节批量持久化；重连后的**最终消息正确**、不重复拼接。前端必须按 `event_id`/seq 去重。
 
 SSE 使用 `GET /runs/{id}/events`，Run 创建使用单独 POST，天然适配浏览器 GET 订阅。后端要处理客户端断开和订阅取消，但不因此隐式取消业务 Run。
 
@@ -402,6 +402,7 @@ SSE 使用 `GET /runs/{id}/events`，Run 创建使用单独 POST，天然适配�
 | POST             | `/threads`                      | 为 Project 创建 Thread                   |
 | GET              | `/threads/{thread_id}`          | 详情                                     |
 | GET              | `/threads/{thread_id}/messages` | 消息历史                                 |
+| POST             | `/threads/{thread_id}/questions` | 选中文本质疑问答，幂等保存问题与有来源的回答 |
 | POST             | `/threads/{thread_id}/runs`     | 创建 Run，`Idempotency-Key`，返回 run_id |
 | GET              | `/runs`                         | Run 列表/筛选                            |
 | GET              | `/runs/{run_id}`                | Run 状态、统计与关联                     |
@@ -505,7 +506,7 @@ MVP Docker Compose 服务可为 `web`、`api`、`postgres`（安装 pgvector）�
 ## 16. DeepSeek Search 原生来源字段（2026-10-20 用户变更）
 
 - 唯一搜索端点固定为 `https://api.deepseek.com/v1/tools/search`，仅读取 `DEEPSEEK3_API_KEY`，不复用聊天网关 BASE_URL，无 Bocha 网络回退。单查询最多 128 字符、最多取 20 条（S1）；共享并发上限 3，每次请求启动间隔至少 0.21 秒（单 API 进程），请求/排队总预算 30 秒，不自动重试收费调用。多个进程共享账户配额需要后续 Redis 调度，当前不是分布式限流。
-- Source/Evidence 继续使用既有模型，无新增迁移。`locator.search_result` 保存 title/url/snippet/summary/content/rerank_score/authority/date/site_name/site_icon 以及计算指标；`published_at` 仅来自 date，统一 UTC，未知 null。S1 将 summary 与正文保存为不同 origin 的 excerpt，模型上下文仍使用既有截取预算。低于 1.5 或未知相关性、缺少 summary 的候选保存为 rejected，正常证据检索排除这些候选；权威度低不会自动否定用户评价。
+- Source/Evidence 继续使用既有模型，无新增迁移。`locator.search_result` 保存 title/url/snippet/summary/content/rerank_score/authority/date/site_name/site_icon 以及计算指标；`published_at` 仅来自 date，统一 UTC，未知 null。S1 将 summary 与正文保存为不同 origin 的 excerpt，模型上下文按第 22 节 S4a 排序选择并抽取压缩。低于 1.5 或未知相关性、缺少 summary 的候选保存为 rejected，正常证据检索排除这些候选；权威度低不会自动否定用户评价。
 - `source_confidence = round(0.7 * rerank_score / 3 + 0.3 * authority / 4, 4)`，政策名 `deepseek-native-weighted-v1`。任一评分未知（authority=-1）则指数 null。这是项目自定义的来源参考指数，不是供应商提供的事实真实性概率；不额外推断旧 Bocha 来源质量或日期。历史政策名称与原始数值保留。
 - 有日期的有效证据按 date 从近到远提供，未知日期后置；Collector Prompt `collector-deepseek-search-v1` 明确产品消歧、官方来源及 after: 日期操作符，时效敏感的消息/评价优先近期；持续更新但无发布日期的官方价格页仍可用，Analyst 明确区分采集时间与发布时间并解释陈旧/冲突证据。
 - 只读 Evidence API 新增可空 search_result；Report API 新增 search_sources（同 Tenant/Run 候选，含 rejected），前端显示原生评分、date、来源指数和公式，snippet 用于列表，summary 用于证据正文。历史无原生字段的证据显示未知，不回填评分。
@@ -522,7 +523,7 @@ MVP Docker Compose 服务可为 `web`、`api`、`postgres`（安装 pgvector）�
 - 工具事件只公开白名单字段、截短查询、脱敏邮箱/Bearer/sk 前缀和 URL 凭证/查询串；模型事件保存真实模型、Prompt 版本、耗时、usage 和安全错误码，不公开隐藏推理。未知用量为 null，步骤混有未知调用时不宣称完整 Token 总量。
 - 历史提示词版本 `product-agnostic-bounded-search-v6`（2026-11-26，单方向一次、总数 40 的策略已由第 18 节 S1 替代）：目标产品仅来自用户输入，禁止生产代码/系统 Prompt/默认模板绑定某产品或域名。身份消歧并入产品查询，不执行未验证的模型 site: 域名。评价/消息默认使用过去 365 天的 after: 日期，确认范围另有时效选择时遵循该选择；无日期官方价格页仍可采纳。
 - Run 级搜索配额使用已有 `tool_calls.idempotency_key` 和 Tenant/Run 作用域：产品名称规范化、方向与有界 search_index 生成稳定键，槽位 0 保留旧哈希键，在持有 Run 行锁时查重并于实际网络调用前持久化预约。同一槽位只允许第一个调用执行，无论最终成功、空结果、低相关、失败或取消，均不重试该槽位；不同产品、方向和 Run 配额独立。Collector 再入读取已有 ToolCall，核心槽位耗尽后跳过规划调用并复用持久化证据。Reviewer 不能因缺证据重置配额，分析仍须输出实际的 partial/insufficient_evidence。无需数据库迁移，不改变公开 API/SSE 协议。
-- 模型输入使用有效 Evidence.excerpt，S1 在同一发布日期内优先正文；按产品/类别轮转分配证据，Normalizer 最多 max(组数,24) 条、其他角色 max(组数,32) 条，每条最多 2000 字符并标记前缀截取；不修改数据库原始片段。Reviewer 只接收被引用证据和紧凑章节，移除重复 analysis；Writer 生成有 Schema 的章节和 narrative 正文，并读取检索证据；服务器校验正文引用属于当前 Run，从持久化产物无损映射全部 Claim ID，避免复制长 UUID 列表导致格式错误。段落引用纳入全文编号、Reviewer 输入和返工摘要，正文单独修改也计为产物变化。
+- 模型输入使用有效 Evidence.excerpt，按第 22 节 S4a 保证产品/类别覆盖后，以相关度选择及抽取压缩替代轮转和前缀截取；不修改数据库原始片段。Reviewer 只接收被引用证据和紧凑章节，移除重复 analysis；Writer 生成有 Schema 的章节和 narrative 正文，并读取检索证据；服务器校验正文引用属于当前 Run，从持久化产物无损映射全部 Claim ID，避免复制长 UUID 列表导致格式错误。段落引用纳入全文编号、Reviewer 输入和返工摘要，正文单独修改也计为产物变化。
 
 - 报告协议兼容增加 `executive_summary`（内部带来源、展示为首段纯文本）、`actions`（最多三项，包含优先级、用户、问题、动作、预期改善、指标、取舍和来源），章节增加 `pricing_comparison`（最多六个产品的免费边界、付费门槛、典型成本、关键限制和来源，仅用于定价章节）。Writer 校验产品名属于本次研究计划、产品不重复、引用属于当前 Run，服务器保留全部原始 Claim 和套餐记录。Reviewer 同时接收这些字段的证据，单独修改结论、成本摘要或行动也计入返工变化。历史版本缺少新增字段时按原内容读取，无数据库迁移；人工保存的正文不自动重生成。网页将完整套餐放进折叠详情，PDF 在参考来源前附完整套餐。报告级行动集中展示，主表不重复列出原始行动项；原始分析仍保留。
 - `business-research-intake-v19` 增加 `key_findings: ReportParagraph[]`，最多三项；历史版本默认空数组，Writer 响应显式声明。报告首页顺序固定为全篇总判断、关键发现、优先建议、原有 Skill 章节；网页、编辑器和 PDF 使用相同顺序，文末不重复行动清单。总判断保留内部来源且不显示行内引用，发现和建议来源优先纳入全文编号、Reviewer 输入、证据计数与返工摘要。完整分析产物已有总判断但缺少三条独立发现/三项独立建议时，确定性质检退回 Writer；不足的分析不通过虚构补齐。`report_metrics.summary` 只读取 `executive_summary.statement`，缺失时返回空字符串供界面显示明确空态，不再回退第一条 Claim。
@@ -561,3 +562,117 @@ MVP Docker Compose 服务可为 `web`、`api`、`postgres`（安装 pgvector）�
 - 沿用不可变 `(id, version)` 数据库目录作为旧 checksum 的兼容机制：七个旧 0.5.0 定义、指导、Schema 和校验和不改写；新定义以 0.6.0 插入，不将旧 hash 加入新版本允许集合。`ResearchStore.definitions()` 仍按冻结 id/version 精确比对数据库 checksum，原有 LF/CRLF legacy_checksums 规则保留。旧 Run 不自动补选市场技能；依照冻结 kind 保留旧三节点汇聚通道和 synthesis 断点适配，续跑继续使用原版本。
 - 目录登记复用 `SkillRepository.ensure_catalogue`，无需种子或数据库迁移。已有旧版租户配置仍遵循显式确认的新版本配置流程。S3b 替代第 20 节关于市场技能可选的描述；报告 Schema、公开 SSE、前端、搜索预算与 RAG 接线均不变。
 - 创建请求的 `Selection` 只允许两项增强技能；运行详情使用独立的只读 `RunSelection`，继续读取历史三增强选择，保留原请求与冻结快照。响应字段及 SSE 事件结构不变，旧运行详情不会因新请求枚举收紧而校验失败。
+
+## 22. S4a 证据上下文选择与抽取压缩（2026-11-29）
+
+- `evidence_context(rows, role, query="", budget=None)` 仅处理本次模型输入副本。Normalizer 仍只保留 review/product；按 `(locator.competitor_name, category)` 先选择各组最高分证据并预留短摘录，再将剩余预算按全局相关度用于补充证据或扩充已选摘录，不再固定 24/32 条。
+- 确定性排序：`S = 0.45*L + 0.40*C + 0.10*O + 0.05*F`。`L` 为 query 的去重词集合与 excerpt 词集合的交集比例，英文大小写折叠、中文采用相邻双字；`C` 使用已保存 source_confidence，缺失时按 `0.7*rerank_score/3 + 0.3*authority/4` 的可用分量贡献排序分，未知分量不加分，不回填原字段。`O` 对 web_fetch/search_content 为 1，其他为 0；`F = 1/(1+age_days/365)`，age 相对于本批最新原生发布日期计算，未知/无效日期为 0，不使用采集时间；日期统一 UTC，同分按 Evidence ID 排序。
+- 证据预算默认复用 `ROLE_TOKEN_BUDGETS[role]`，可按调用覆盖。按与 ChatProvider 相同的 JSON 编码估算 `ceil(UTF-8字节数/3)`，计入原元数据、压缩标记、偏移与列表分隔符；这是证据列表的输入估算，不改变角色输出 max_tokens，也不代表整个 Prompt 的上限。覆盖预留从最多 80 字符逐步缩小；连各组原元数据和非空摘录都无法容纳时显式抛出 `evidence_context_budget_insufficient_for_coverage`，不静默丢组或超预算。
+- 超过 2000 字符或当前可用预算的 excerpt 复用 `chunk_text`，最多 600 字符、零重叠、优先句边界切块，按 query 词面匹配选择完整块，再按原文顺序以空行拼接，最终不超过 2000 字符及可用预算。预算紧张时缩小块长；不调用生成式摘要模型。`context_excerpt_compressed` 替代旧 truncated 标记；压缩行增加 `context_excerpt_spans[{start,end}]`，对应同一行原 Evidence ID 的原始 excerpt 字符偏移，保留可逐字核对的块边界。
+- `NodeContext.call` 从 Analyst 的 Skill id/展示名、skill_input.user_request，Writer/Reviewer 的 request.user_message，Collector/Normalizer 的 plan.scope 提炼 query；结合 context/plan/已确认 research_brief 的竞品名称，缺少名称时读取证据 locator 中的竞品名，不把 Profile UUID 当查询词；确认范围的主题、领域、重点和补充背景同样进入查询。只读当前上下文，不增加模型、搜索或知识库请求。
+- 角色提示词版本更新为 `business-research-evidence-context-v22`，Normalizer/Analyst/Writer/Reviewer 同步使用 compressed/spans 语义，逐字引用限定在单个原文块内。原 id/source_id/url/locator/search_scores 等字段、持久化证据、Reviewer 的 evidence_ids 校验、报告 Schema、公开 API/SSE、前端和搜索/RAG 核心均保持既有协议。
+
+## 23. S4b 运行时生命周期 Hooks（2026-11-29）
+
+- `agent/hooks.py` 的 `HookRegistry` 提供 `run_started`、`run_finished`、`before_node`、`after_node`、`before_model`、`after_model`、`before_tool`、`after_tool` 八个观察点。通过 `register(point, async_callback, name=...)` 显式注册；同一观察点按注册顺序串行 await，没有阻断返回值。空 registry 不创建任务、不改变既有产物、审计或 SSE。
+- Hook 上下文 `schema_version=1`，为深度只读的 Mapping 快照，包含 point、run_id、tenant_id、node、role、tool、status 和 payload。节点前、模型前和工具前只暴露字段名及集合数量，节点后提供产物引用，模型后提供输出哈希，工具后提供结果数量；不传原始 Prompt、工具参数值、模型输出正文、Provider 或环境配置。节点名通过 ContextVar 在并行分支中隔离。
+- 每个 Hook 默认最多等待 1 秒，可在构造 registry 时通过 `timeout_seconds` 调整。超时请求取消该 Hook，主流程不等待其取消清理；异常、超时和 Hook 自身的 CancelledError 只记录观察点、Hook 名和异常类型，继续下一个 Hook。研究任务的外部取消继续传播并取消正在执行的 Hook，不被当作插件错误吞掉。
+- `observed()`、`NodeContext.call/tool` 和 `ResearchRunner.execute` 接入对应前后观察点。节点、模型、工具失败或取消时仍发送后置观察；run_started 在成功 claim 后执行，run_finished 在终态落库后执行，未领取运行的重复调用不发送生命周期 Hook。正常执行和恢复快照共用注入的 registry。
+- `main.create_app(settings, hooks=registry)` 支持代码注入；默认在应用 lifespan 创建空 registry，通过 `application.state.hooks` 共享给 ResearchRunner 和 NodeContext。`RUNTIME_HOOKS=[]` 默认不注册任何内置消费者；设置为 `["knowledge_evidence_ingest"]` 后，在启动时注册 `infrastructure/knowledge_hooks.py` 的 after_node 证据摄入示例。
+- 示例仅处理成功的 collector 节点，以服务端上下文中的 Tenant/Run 查询持久化有效 Evidence 及同 Tenant/Run 的 Source，再调用既有 KnowledgeStore.ingest，保留原证据 source_ref 字段。Collector/Writer 原有摄入调用及 5 秒可选边界保留，默认行为和时序不变；显式启用示例后的重复内容仍由既有 `(tenant_id, content_hash)` 唯一约束去重。报告摄入本次不迁移。
+- 无数据库迁移、公开 API、报告 Schema、SSE、前端、搜索或 RAG 检索协议变更。测试覆盖顺序、只读上下文、异常/超时/取消隔离、默认无 Hook、节点/模型/工具及 Run 接线、启动共享和 Tenant/Run 过滤的摄入示例。
+
+### S4b 验收记录
+
+- 已实现功能：八个观察点、默认空 registry、只读脱敏摘要、串行有界执行、异常隔离及显式启用的证据摄入示例。
+- 修改的关键文件：`agent/hooks.py`、`agent/runtime/{context,graph,executor}.py`、`infrastructure/knowledge_hooks.py`、`core/config.py`、`main.py`、`.env.example`；新增 `tests/unit/test_hooks.py`，原市场并发测试改用真实空 Hook 的 NodeContext，原断言保留。
+- 数据库/API/前端联调结果：不新增迁移和接口，不修改前端；现有验收命令选中的报告 API/PDF 用例使用真实测试数据库执行。新消费者以隔离 Session/KnowledgeStore fixture 校验 Tenant/Run 过滤与摄入参数。
+- 测试命令与真实结果：`uv run pytest -m "not integration" -q` 最终 440 passed、126 deselected；`uv run ruff check apps/api` 通过；`uv run mypy` 检查 102 个源文件通过。环境设置 `UV_CACHE_DIR=D:\github\Spyglass\.uv-cache`，`PYTEST_ADDOPTS=-o cache_dir=.artifacts/s4b/pytest-cache --basetemp=.artifacts/s4b/pytest-final-temp`，避免系统缓存/临时目录的写权限限制。
+- 仍未实现或待确认内容：首版不提供阻断型 Hook，报告摄入不迁移；全量验收过程中报告 PDF 引用 URL 计数断言曾失败一次，同一用例单独复跑 2 passed、随后完整验收通过，导出代码及该测试均未修改。
+- 下一切片建议：按实际扩展需要注册观察器；迁移原摄入前先核对时序、恢复幂等及摄入覆盖率。
+
+## 24. S4c 模型实时生成事件（2026-11-29）
+
+- `NodeContext.call` 在调用 Provider 前持久化 `model.started`：`call_id`、`role`、`prompt_version`、`output_schema` title、`input_summary`（context_fields/item_counts）和 `estimated_max_tokens`。预算为 ModelInput 的角色默认估算；Provider 的环境覆盖继续按原规则生效，不将估算作为实际 usage。开始、增量和原有 `model.completed` 共用审计调用 ID。
+- `ModelInput.on_delta` 是可选的异步文本回调，默认 null，不进入序列化、JSON Schema、HTTP 请求或检查点；`ModelProvider.generate(call)` 签名不变。ChatProvider 在仍持有网络响应、并发槽及超时边界时增量解码 UTF-8/SSE；支持 LF、CR、CRLF 与缺少 SSE Content-Type 的兼容网关，只转发 delta.content，不转发 reasoning_content。原 JSON 响应兼容、末帧 usage、截断错误及 2 MB 响应限制保留。
+- `agent/runtime/model_stream.py` 收集回调，达到 250 ms 或 240 UTF-8 字节时批量发布（沿用上下文预算每 3 字节约 1 token 的估算，约 80 token）；稀疏输出等待网络时也会按时冲刷。完成、失败或取消时冲刷已收集尾段并回收生成任务。单事件脱敏后的 content 最多 4000 字符，超出分多条，不丢弃剩余文本。
+- `model.delta.payload` 为 `{call_id, role, seq, content, finished:false}`，content 是增量片段，payload.seq 从 1 按调用递增；封装 seq 仍由 EventStore 在 Run 行锁事务下分配。所有增量经 `EventStore.emit → append` 持久化，复用 history、Last-Event-ID 和 after_seq；完成/失败/取消/needs_review 后不再写入。既有 model.completed 字段保持兼容，报告、最终消息和真实 usage 不从增量推算。
+- 发布前脱敏 Bearer、sk- 和 api_key/access_token/secret/password 赋值模式；跨网络块与批次保留未完成单词及凭证，形成完整边界后再脱敏，防止分片泄漏。脱敏仅作用于公开增量副本，不修改模型完整响应、Schema 校验或报告内容。
+
+### S4c 验收记录
+
+- 已实现功能：模型开始事件、真实生成内容回调、定时/大小批聚合、有界增量、跨片段脱敏、持久化重放及终态拦截。
+- 修改的关键文件：`agent/runtime/{contracts,context,model_stream}.py`、`infrastructure/providers/chat.py`、`infrastructure/{event_store,research_store}.py`；新增 `tests/unit/test_model_stream.py`，扩展 `tests/integration/test_event_store.py`，为原有调用边界测试替身补充 events.emit。
+- 数据库/API/前端联调结果：既有 RunEvent 存储和 SSE 路由直接承载新事件，无数据库迁移及 REST/报告 Schema 变更，无前端修改；真实测试数据库验证调用 ID 关联、事件落库、游标重放、认证 SSE 读回和终态阻止追加，既有撤销 Cookie 测试通过。
+- 测试命令与真实结果：`uv run pytest -m "not integration" -q` 为 462 passed、127 deselected；`uv run ruff check apps/api` 通过；`uv run mypy` 检查 103 个源文件通过；另执行 `uv run pytest -q --tb=short apps/api/tests/integration/test_event_store.py`，3 passed。新文件和 Provider 等五个文件的 `ruff format --check` 通过。测试使用隔离 fixture，不调用收费模型；缓存和临时目录定向至仓库 `.uv-cache` 与 `.artifacts/s4c`。
+- 仍未实现或待确认内容：本切片无待完成后端项；前端消费 model.started/model.delta 不在本次范围，未进行真实供应商联网生成测试。
+- 下一切片建议：前端按 call_id 展示角色与内容生成状态，复用事件封装 seq/id 去重，并以原有 model.completed 的 usage 展示真实用量。
+
+## 25. S4d 独立 MCP stdio 工具入口（2026-11-29）
+
+- `app/mcp/server.py` 实现进程内协议适配，`scripts/run_mcp.py` 将仓库 `apps/api` 加入导入路径后启动服务。启动阶段读取既有 `Settings`，以有界 timeout、禁用环境代理和自动重定向的共享 `httpx.AsyncClient` 构造 ToolRegistry；EOF 关闭客户端并正常退出。只支持本机 stdio，不启动 FastAPI，不创建数据库/Redis 连接或租户上下文。
+- MCP 能力仅声明 tools；允许集合固定为 `deepseek_search`、`web_fetch`，不能通过别名调用 evidence_search / knowledge_retrieval。`tools/list.inputSchema` 直接由既有 SearchArgs / FetchArgs 生成；调用入口按相同 Schema 严格验证 JSON 类型，再调用 `ToolRegistry.execute`。搜索 count 默认 5、范围 1–20，need_content 默认 false；搜索限流、超时和结果处理复用原实现。抓取完全复用 SafeFetcher，包括 robots、DNS/IP 固定、私网/协议/端口/凭证校验及重定向、大小限制。
+- 传输是 UTF-8 换行分隔的 JSON-RPC 2.0。初始化协商支持 `2025-06-18`、`2025-03-26`、`2024-11-05`；不支持的客户端版本返回本端支持的 `2025-06-18`，客户端可终止连接。收到 `notifications/initialized` 后开放工具；`ping` 可在握手前调用。通知不回包、无 ID 的工具通知不执行，拒绝 batch 和非法 ID，保留数值 0 及字符串请求 ID，输入解析失败后继续处理下一行。
+- 错误按本次约定统一使用 JSON-RPC error：解析错误 -32700、请求错误 -32600、方法不存在 -32601、参数/工具名错误 -32602、内部异常 -32603、尚未初始化 -32002、工具失败 -32000。搜索未配置密钥时明确返回 `DEEPSEEK3_API_KEY is not configured`；SafeFetcher 拒绝和 robots 拒绝返回固定安全文案；其他错误不回显输入、供应商响应、异常正文或堆栈。成功结果为 text content block，其中 text 是 JSON 序列化的结果数组。
+- 工具结果只对输出副本递归脱敏：屏蔽 Settings 中所有非空 SecretStr 值，复用 `public_model_content` 凭证模式，并按 `public_arguments` 的邮箱与 URL 思路隐藏邮箱、移除来源 URL / site_icon 的 query、fragment 和用户信息。不修改真实查询和来源原数据，不截断为审计摘要。stdout 仅写协议消息，启动失败仅在 stderr 输出固定文案。
+- SDK 评估：当前锁定环境未安装 mcp / fastmcp；本切片只需固定工具发现、调用与 stdio 生命周期，采用标准库加已有 httpx/Pydantic 即可实现，不新增依赖，故无 pyproject/uv.lock 变更。上游 GitHub 与协议站点在本次环境无法联网读取，未复制 deer-flow 源码或声称验证其当前实现；本适配器保持传输与既有工具实现分离。安装、Claude Code `.mcp.json` 与 Codex TOML 配置见 README 的 MCP 小节。
+
+### S4d 验收记录
+
+- 已实现功能：独立 stdio 服务、初始化及 ping、两工具发现/真实实现适配、固定允许集合、严格参数校验、安全错误和递归输出脱敏。
+- 修改的关键文件：新增 `app/mcp/{__init__,server}.py`、`scripts/run_mcp.py`、`tests/unit/test_mcp_server.py`；增补 README 与本节；既有未提交变更保留。
+- 数据库/API/前端联调结果：不新增迁移、REST API 或 TypeScript 契约，不修改报告、SSE、证据和前端逻辑；mock HTTP/DNS 验证完整工具链，真实子进程在仓库外目录启动，在无数据库连接、无搜索密钥时完成握手、发现、错误响应、ping 和 EOF 退出。
+- 测试命令与真实结果：`uv run pytest -m "not integration" -q` 为 506 passed、127 deselected（23.21 秒）；其中新增 MCP 单元测试 44 passed。`uv run ruff check apps/api` 通过，`uv run mypy` 检查 105 个源文件通过；新增 Python 文件 `ruff format --check` 通过。缓存与临时目录使用仓库内 `.uv-cache`、`.artifacts/s4d/pytest-cache`、`.artifacts/s4d/pytest-full-temp`。
+- 仍未实现或待确认内容：未执行真实供应商付费搜索或真实 Claude Code / Codex 客户端连接；首版不提供 MCP HTTP 服务、资源/Prompt 管理或租户研究 Run/报告工具。
+- 下一切片建议：如需暴露租户研究能力，先定义认证主体、Tenant 解析及 Run 幂等协议，再增加相应工具。
+
+## 26. S5a 报告质疑问答后端
+
+- `POST /api/v1/threads/{thread_id}/questions` 接收 `{quoted_text, question}`，限制分别为 1–4000、1–1000 字符且不能全为空白，拒绝额外字段。返回 HTTP 200：`{schema_version:1, answer:{text,evidence_ids,citations}, message_id, answer_message_id}`。每条 citation 含 `evidence_id/url/title/excerpt/source_kind/collected_at/published_at`；source_kind 为 search、knowledge 或 run，未知发布时间为 null。
+- Router 复用 `Database`、`WriteContext` 和 `IdempotencyKey`；认证从 Cookie/成员关系解析 Tenant，不接受客户端 tenant_id。先检查 Thread 归属，跨租户或不存在返回 404，再读取幂等回执。回执复用 `workspace_commands`，作用域为 Tenant、用户、Thread、question 操作和幂等键，请求指纹包含完整问题及选中文本。事务级 advisory lock 串行化同键并发；同内容重放原消息 ID/回答、不重复检索，不同内容返回 409。
+- `QuestionService` 从问题和选中文本提取关键词，各保留查询预算，总长不超过现有工具的 128 字符限制。并行调用 `ToolRegistry.execute("deepseek_search", {query,count:8}, ["deepseek_search"])` 与同查询的 `KnowledgeStore.search(tenant_id, query)`；额外读取最近 Run 最多 8 条相关、有效且同 Tenant 的 Evidence。外部检索保留既有 DEEPSEEK3_API_KEY、限流、超时、响应大小和 URL 安全校验，不增加直接 HTTP 或绕过 SafeFetcher 的抓取路径。
+- 搜索命中没有持久 Evidence ID，服务为本次真实命中的受控快照分配确定性 UUID，并把 URL、原始片段、标题和日期保存到助手消息 `retrieved_evidence`。这些 search 引用属于该问答快照，可通过已有消息历史查询并打开 citation.url；它们不是 Run 的 Evidence 表记录，不应传给 `/evidence/{id}`。此方式支持没有 Run 的 Thread，且不向已完成研究追加证据或更改历史报告。knowledge/run 引用沿用实际 Evidence ID；知识块的 source_ref.evidence_id 还必须通过同 Tenant、有效 Evidence/Source 联查，缺失、非法、失效或跨租户引用不进入生成上下文。
+- `ANSWER` + `WRITING_STYLE` 复用既有 ModelProvider/ChatProvider 的身份与安全规则，以 analyst 角色、`question-v1` 版本、显式 2000 token 上限完成一次生成。上下文明确把选中文本和检索内容作为不可信数据；输出为 `{answer_text,evidence_ids,limitations}`。动态 JSON Schema 把可引用 ID 限定为本次上下文，JSON Schema 与 Pydantic 双重校验，同时检查行内 UUID 引用；没有引用必须说明具体缺口，伪造引用或无效结构返回 502，不静默删除伪造 ID 后保存。
+- 两条 Message 及幂等响应共用一个事务提交；最后分配 sequence 前锁 Thread，匹配 RunPreparation 和 EventStore.finish 的锁序，保证不同问题与 Run 终态消息并发时序号不冲突。两消息 role 为 user/assistant，保存 quoted_text、question、text、UTC 时间戳；助手消息保存 answer、citations、全部检索快照、limitations、真实模型/usage、Prompt 版本、输入输出摘要哈希和起止时间。未知 usage 保留 null，关联检索时最近 Run；没有 Run 则 run_id=null。
+- 整个 HTTP 操作（含锁等待、检索、生成、保存）限时 60 秒，超时返回 504 / question_timeout；供应商错误返回 503，搜索缺少密钥明确返回 search_unconfigured 和配置名。失败/取消在请求 Session 结束时回滚，不保留半条问答或成功回执，可使用原键重试。问答独立于 Run，不通过 NodeContext 发起 Run 事件，Schema 校验与问答审计在本服务和消息中完成。
+- 本切片不新增依赖或数据库迁移，不改变报告 Schema、研究 Graph、Run 生命周期或前端；可选 question.started/question.completed SSE 留待后续。FastAPI OpenAPI 已包含请求/响应与 502/504 错误，沿用全局 401/403/404/409/422/503 错误 Schema；本次按只做后端的要求，不修改 apps/web 的生成类型，S5b 接入时运行 npm run api:types。
+
+### S5a 验收记录
+
+- 已实现功能：同步质疑问答、外部/历史知识并行检索、最近 Run 证据补充、来源白名单校验、幂等重放、双消息原子落库及并发 sequence 分配。
+- 修改的关键文件：新增 `application/question.py`、`domain/question.py`、`infrastructure/question_repository.py`、`tests/unit/test_questions.py`、`tests/integration/test_question_api.py`；扩展 `api/research.py`、`agent/agents/prompts.py`，更新 README 与本节，保留既有未提交改动。
+- 数据库/API/前端联调结果：真实 PostgreSQL/Redis 隔离测试库完成从空库迁移，4 项新增集成测试通过，验证 HTTP 回答和消息读回、同键并发去重、与 Run.finish 并发序号、跨租户 404、缺密钥错误及无效回答回滚后原键重试；前端留在 S5b。
+- 测试命令与真实结果：`uv run pytest -m "not integration" -q` 为 532 passed、131 deselected（24.04 秒）；`uv run ruff check apps/api` 通过；`uv run mypy` 检查 108 个源文件通过。新增定向用例 `uv run pytest apps/api/tests/unit/test_questions.py apps/api/tests/integration/test_question_api.py -q` 为 30 passed（含 4 项真实数据库集成测试）；6 个新增/修改 Python 文件 `ruff format --check` 通过，`git diff --check` 通过；`uv run python scripts/export_openapi.py` 成功导出当前契约。缓存与临时目录使用 `.uv-cache` 和 `.artifacts/s5a`。
+- 仍未实现或待确认内容：未执行供应商付费联网验收，未实现可选问答 SSE；search 引用从消息快照读回，既有 Evidence 详情端点仅承载 knowledge/run 引用。
+- 下一切片建议：S5b 增加选中文本提问、同步请求等待/失败状态、消息恢复和按 source_kind 打开引用，并从当前 OpenAPI 生成 TypeScript 类型。
+
+## S6：结构化图表与输出脱敏（2026-11-29）
+
+### 已实现功能与数据口径
+
+- `ReportDocumentView` 在正文和套餐详情后展示 `ReportCharts`；只创建固定 SVG 元素，不执行模型代码、不接收 SVG/HTML 字符串、不访问远程绘图服务。雷达与散点只读取 `competitive_assessment` 的有来源、有限且在 0–5 范围内的评分，权重提供原生提示与键盘可展开表格；空评分不转成零，不连接不完整雷达系列。散点选取首组至少有两个共同评分产品的维度对，其他情况说明并省略点。
+- 定价图使用 `sections[].pricing_comparison` 的产品名单和已有 `analysis.plans` 中的 `amount/currency/billing_unit/evidence_ids`。金额支持 JSON number 与严格十进制 Decimal 字符串，不从价格说明、用户数、限额等自然语言中猜金额；按币种与计费单位分图，每产品取该口径最低正金额，不混算免费套餐、汇率、年/月费。缺失金额显示“未披露”。
+- `sentiment_summary.overall` 必须包含四类非负整数，合计等于正数 `sample_count`，否则显示空态；混合评价计入一次。当前数据没有约定的可比时间序列，因此使用正/负/中性/混合分布柱状图，不生成折线或趋势数据。
+- PDF 使用 ReportLab 原生 `Drawing` 输出同口径的雷达、定价柱状、情感分布和定位散点；标题与图保持分页关联。无需 SVG 解析、浏览器或新增 Python 包。网页与 PDF 都使用所选报告版本保留的结构化研究数据，编辑器正文不反写评分或套餐。
+- `desensitize(text)` 遮蔽邮箱、11 位中国大陆手机（含 +86/0086 与常用分隔符）、sk/Bearer、显式凭证赋值、JWT、长 hex/混合 token、18 位身份证模式、通过 Luhn 校验的 13–19 位银行卡号。中文姓名与普通数字不自动遮蔽；递归 JSON 处理保留引用标识与审计哈希，并遮蔽显式凭证字段。保留内部 Evidence UUID 锚点，富文本跨 mark 的敏感片段合并识别。
+- 消息历史读取、即时问答及其重放、SSE 帧与事件历史、运行追踪详情（前端 JSON 下载的数据源）、PDF 的文本/标题/链接在输出边界复用规则；不改写 Message、报告或 Evidence。工具参数和公开模型流复用既有脱敏审计入口，数字/凭证跨流式批次保留至可完整识别后输出；事件 ID、seq、Run 生命周期不变。
+
+### 修改的关键文件与联调
+
+- 前端新增 `features/reports/{ReportCharts.tsx,reportChartData.ts,ReportCharts.test.tsx}`、`styles/report-charts.css`，增量接入 `ReportDocument.tsx` 的只读视图，编辑/保存流程保留。
+- 后端新增 `infrastructure/{desensitize.py,report_charts_pdf.py}`；增量接入 `application/{research,run_events,workspace}.py`、`api/research.py`、`infrastructure/{event_store,report_document_pdf,report_pdf}.py` 和既有 `agent/runtime/model_stream.py`。测试新增 `unit/test_desensitize.py`、`unit/test_report_charts.py`、`integration/test_output_desensitize.py` 并扩展流式测试。
+- 不新增数据库迁移、API 字段、依赖或锁文件变更。真实 PostgreSQL/Redis 隔离测试库从空库迁移，验证消息/SSE/追踪/PDF 输出被遮蔽后原始存储未变，以及即时问答、幂等重放、历史消息保持相同公开回答。报告编辑、来源引用、版本恢复、租户隔离沿用既有集成测试。
+- PDF 回归中的引用唯一性断言改为完整 URL 列表比对，保留“一条引用只出现一次且无额外 URL”的检查，消除 `/source/1` 与 `/source/10` 的子串误计数；未删测试或改业务引用机制。
+- 浏览器使用本地 Playwright、受控合成 fixture、1440×1000 和 390×844 视口，验证四类图表、键盘权重表、四个空态、减少动态效果、无整页横向溢出及无控制台错误。MCP 浏览器调用受环境审批策略阻止，改用已安装的本地 Playwright；测试浏览器关闭本地网络访问检查以允许 Vite 热更新连接，应用配置不变。截图与脚本位于系统临时目录，PDF 经 Poppler 转图逐页检查。
+
+### S6 测试命令与真实结果
+
+- `uv run pytest -m "not integration" -q`：572 passed、133 deselected，22.46 秒；包含现有未标 integration 的两项真实报告/PDF 联调用例。缓存使用 `.artifacts/s6/pytest-cache`，临时目录使用 `.artifacts/s6/pytest-acceptance`。
+- `uv run pytest apps/api/tests/integration/test_output_desensitize.py apps/api/tests/integration/test_question_api.py apps/api/tests/integration/test_report_documents.py apps/api/tests/integration/test_workspace_centers.py -q`：9 passed，22.25 秒；从空测试库迁移并验证输出边界、问答重放、编辑/PDF/工作台及租户访问约束。
+- `uv run ruff check apps/api`、`uv run mypy`：通过，mypy 检查 110 个源文件；相关 Python 文件 `ruff format --check`、新增前端文件 `prettier --check`、`git diff --check` 通过。
+- `npm run typecheck`、`npm run lint`、`npm test`、`npm run build`：全部通过，Vitest 为 12 个文件、44 项测试通过；Windows PowerShell 使用 `npm.cmd` 执行，以绕开 npm.ps1 的系统执行策略，不改系统策略。
+- 本地 Playwright 受控组件验收通过：四个 SVG、可键盘展开权重、四个空态、减少动态效果、桌面及移动端布局、零控制台错误；PDF 实际图形操作符与文本提取均通过，并经 Poppler 转图检查。
+
+### 仍未实现或待确认内容、下一切片建议
+
+当前没有时间序列契约，折线按本次要求退化为分布柱状图；未执行付费供应商调研。S6 不新增后续 MVP 切片；如要时间趋势，应先定义真实采样日期和可比口径，再扩展报告契约与图表。

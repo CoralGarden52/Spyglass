@@ -1,9 +1,11 @@
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 from math import isclose
 from typing import Annotated, Any, Literal, Protocol, Self
 from uuid import UUID
 
 from pydantic import Field, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
 from app.agent.skills.contracts import Contract
 
@@ -27,6 +29,9 @@ class ModelInput(Contract):
     output_schema: dict[str, Any]
     max_tokens: int = Field(
         default_factory=lambda data: ROLE_TOKEN_BUDGETS[data["role"]], ge=100, le=12000
+    )
+    on_delta: SkipJsonSchema[Callable[[str], Awaitable[None]] | None] = Field(
+        default=None, exclude=True, repr=False
     )
 
 

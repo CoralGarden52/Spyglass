@@ -16,6 +16,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from app.agent.agents.analysis import AnalysisNodes
 from app.agent.agents.collection import CollectionNodes
 from app.agent.agents.reporting import ReportingNodes
+from app.agent.runtime.context import NodeContext
 from app.agent.runtime.graph import build_graph
 from app.agent.skills.contracts import SCHEMAS, schema_document
 from app.agent.skills.models import ADVANCED_IDS, CORE_IDS, SCENARIO_IDS, Selection, SkillView
@@ -150,7 +151,9 @@ async def test_graph_waits_for_all_base_analyses_and_never_repeats_market(
         monkeypatch.setattr(CollectionNodes, name, stage)
     monkeypatch.setattr(ReportingNodes, "writer", writer)
     monkeypatch.setattr(ReportingNodes, "reviewer", reviewer)
-    context = SimpleNamespace(
+    context = NodeContext(
+        model=None,
+        tools=None,
         definitions=definitions,
         store=SimpleNamespace(
             artifacts=AsyncMock(side_effect=lambda: artifacts),

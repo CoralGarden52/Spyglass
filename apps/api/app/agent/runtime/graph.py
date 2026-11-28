@@ -9,6 +9,7 @@ from langgraph.graph.state import CompiledStateGraph
 from app.agent.agents.analysis import AnalysisNodes
 from app.agent.agents.collection import CollectionNodes
 from app.agent.agents.reporting import ReportingNodes
+from app.agent.hooks import ACTIVE_NODE, payload_summary
 from app.agent.runtime.context import NodeContext
 from app.agent.runtime.state import ResearchState
 from app.infrastructure.event_store import ACTIVE_STEP
@@ -24,8 +25,10 @@ def observed(
     async def execute(state: ResearchState) -> ResearchState:
         step_id = await context.store.events.start_step(name)
         token = ACTIVE_STEP.set(step_id)
+        node_token = ACTIVE_NODE.set(name)
         status, refs = "completed", {}
         try:
+            await context.emit_hook("before_node", payload=payload_summary(state))
             result = await node(state)
             refs = {
                 k: v
@@ -41,7 +44,15 @@ def observed(
             raise
         finally:
             ACTIVE_STEP.reset(token)
-            await context.store.events.finish_step(step_id, name, status, refs)
+            try:
+                await context.store.events.finish_step(step_id, name, status, refs)
+            finally:
+                try:
+                    await context.emit_hook(
+                        "after_node", status=status, payload={"artifact_refs": refs}
+                    )
+                finally:
+                    ACTIVE_NODE.reset(node_token)
 
     return execute
 

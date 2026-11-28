@@ -2,7 +2,8 @@
 
 from io import BytesIO
 from uuid import UUID
-from xml.sax.saxutils import escape, quoteattr
+from xml.sax.saxutils import escape as xml_escape
+from xml.sax.saxutils import quoteattr
 
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
@@ -21,9 +22,15 @@ from app.domain.report_presentation import (
     number_document_citations,
 )
 from app.domain.report_schemas import EvidenceRead, ReportRead, ReportReference
+from app.infrastructure.desensitize import desensitize
+from app.infrastructure.report_charts_pdf import report_chart_flowables
 from app.infrastructure.report_document_pdf import document_flowables
 
 pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light"))
+
+
+def escape(text: str) -> str:
+    return xml_escape(desensitize(text))
 
 
 def without_generated_references(
@@ -99,7 +106,7 @@ def render_report_pdf(report: ReportRead, evidence: list[EvidenceRead]) -> bytes
     add("报告状态：" + statuses.get(report.content.status, report.content.status), small)
     refs = {item.evidence_id: item.number for item in report.references}
     citation_urls = {
-        str(item.evidence_id): item.url
+        str(item.evidence_id): desensitize(item.url)
         for item in report.references
         if item.url.startswith(("https://", "http://")) and valid_link(item.url)
     }
@@ -235,6 +242,8 @@ def render_report_pdf(report: ReportRead, evidence: list[EvidenceRead]) -> bytes
                     story.append(Paragraph(citations, small))
         for note in dict.fromkeys(section.limitations):
             add(note, small)
+    add("数据图表", heading)
+    story.extend(report_chart_flowables(report.content, body))
     detailed_plans = [
         plan
         for section in report.content.sections
@@ -280,7 +289,7 @@ def render_report_pdf(report: ReportRead, evidence: list[EvidenceRead]) -> bytes
         leftMargin=45,
         topMargin=42,
         bottomMargin=44,
-        title=report.content.title,
+        title=desensitize(report.content.title),
         author="Spyglass",
     )
     document.build(story, onFirstPage=footer, onLaterPages=footer)

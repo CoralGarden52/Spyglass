@@ -1,6 +1,5 @@
 """Ordered, tenant-scoped events. Every write locks its owning Run."""
 
-import re
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any
@@ -16,9 +15,14 @@ from app.domain.run_schemas import RunEventView
 from app.infrastructure.database.events import RunEvent, RunStep, ToolCall
 from app.infrastructure.database.knowledge import Report
 from app.infrastructure.database.research import Message, Project, Run, Thread
+from app.infrastructure.desensitize import desensitize, desensitize_data
 
 TERMINAL = {"completed", "failed", "cancelled", "needs_review"}
 ACTIVE_STEP: ContextVar[UUID | None] = ContextVar("spyglass_step", default=None)
+
+
+def public_model_content(content: str) -> str:
+    return desensitize(content)
 
 
 async def fail_orphaned_runs(sessions: async_sessionmaker[AsyncSession]) -> None:
@@ -45,8 +49,7 @@ def public_arguments(args: dict[str, Any]) -> dict[str, Any]:
             continue
         value = args[key]
         if isinstance(value, str):
-            value = re.sub(r"(?i)(bearer\s+|sk-)[\w.-]+", "[redacted]", value)
-            value = re.sub(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}", "[email]", value)
+            value = desensitize(value)
             # Never expose URL credentials, query tokens or signed URLs.
             if key == "url":
                 from urllib.parse import urlsplit, urlunsplit
@@ -469,7 +472,7 @@ class EventStore:
                     thread_id=run.thread_id,
                     type=r.type,
                     timestamp=r.created_at,
-                    payload=r.payload_json,
+                    payload=desensitize_data(r.payload_json),
                 )
                 for r in rows
             ]

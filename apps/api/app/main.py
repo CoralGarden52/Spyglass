@@ -6,6 +6,7 @@ import httpx
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.agent.hooks import HookRegistry
 from app.agent.runtime.executor import LocalRunExecutor, ResearchRunner
 from app.agent.skills.registry import SkillRegistry
 from app.agent.tools.registry import ToolRegistry
@@ -20,13 +21,14 @@ from app.application.competitor_autofill import CompetitorAutofill
 from app.core.config import ROOT, Settings
 from app.core.errors import ErrorResponse, install_error_handlers
 from app.infrastructure.event_store import fail_orphaned_runs
+from app.infrastructure.knowledge_hooks import register_evidence_ingestion_hook
 from app.infrastructure.knowledge_store import KnowledgeStore
 from app.infrastructure.providers.chat import ChatProvider
 from app.infrastructure.providers.embeddings import EmbeddingProvider
 from app.infrastructure.resources import Resources
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None, *, hooks: HookRegistry | None = None) -> FastAPI:
     config = settings or Settings()
 
     @asynccontextmanager
@@ -58,8 +60,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             config.embedding_dimensions,
         )
         knowledge = KnowledgeStore(resources.sessions, embedding)
+        application.state.hooks = hooks if hooks is not None else HookRegistry()
+        if "knowledge_evidence_ingest" in config.runtime_hooks:
+            register_evidence_ingestion_hook(application.state.hooks, knowledge)
         application.state.executor = LocalRunExecutor(
-            ResearchRunner(resources, config, provider, ToolRegistry(client, config, knowledge)),
+            ResearchRunner(
+                resources,
+                config,
+                provider,
+                ToolRegistry(client, config, knowledge),
+                hooks=application.state.hooks,
+            ),
             config.local_run_capacity,
         )
         autofill = CompetitorAutofill(resources, provider, application.state.executor.runner.tools)

@@ -1,4 +1,5 @@
 import asyncio
+import codecs
 import json
 from typing import Any, Literal
 
@@ -107,28 +108,8 @@ class ChatProvider:
                 ) as response:
                     if response.status_code != 200:
                         raise ProviderError("model_http_" + str(response.status_code))
-                    raw = (await bounded_body(response)).decode("utf-8")
                     streaming = "text/event-stream" in response.headers.get("content-type", "")
-            body: dict[str, Any]
-            if streaming or raw.lstrip().startswith("data:"):
-                content, usage, model, finish_reason = "", None, self.model, None
-                for line in raw.splitlines():
-                    if not line.startswith("data:") or line[5:].strip() == "[DONE]":
-                        continue
-                    frame = json.loads(line[5:])
-                    model = frame.get("model") or model
-                    usage = frame.get("usage") or usage
-                    for choice in frame.get("choices", []):
-                        content += (choice.get("delta") or {}).get("content") or ""
-                        if choice.get("finish_reason") == "length":
-                            finish_reason = "length"
-                body = {
-                    "model": model,
-                    "usage": usage,
-                    "choices": [{"message": {"content": content}, "finish_reason": finish_reason}],
-                }
-            else:
-                body = json.loads(raw)
+                    body = await self._read_reply(response, call, streaming)
             usage_result = public_usage(body.get("usage"))
             returned_model = str(body.get("model") or self.model)[:200]
             if body["choices"][0].get("finish_reason") == "length":
@@ -150,3 +131,52 @@ class ChatProvider:
             raise ProviderError(
                 "model_invalid_json", model=returned_model, usage=usage_result
             ) from None
+
+    async def _read_reply(
+        self, response: httpx.Response, call: ModelInput, streaming: bool
+    ) -> dict[str, Any]:
+        decoder = codecs.getincrementaldecoder("utf-8")()
+        pending, content, size = "", [], 0
+        usage, model, finish_reason = None, self.model, None
+
+        async def consume(line: str) -> None:
+            nonlocal usage, model, finish_reason
+            if not line.startswith("data:") or line[5:].strip() == "[DONE]":
+                return
+            frame = json.loads(line[5:])
+            model = frame.get("model") or model
+            usage = frame.get("usage") or usage
+            for choice in frame.get("choices", []):
+                delta = (choice.get("delta") or {}).get("content")
+                if delta:
+                    if not isinstance(delta, str):
+                        raise TypeError("model_delta_must_be_text")
+                    content.append(delta)
+                    if call.on_delta is not None:
+                        await call.on_delta(delta)
+                if choice.get("finish_reason") == "length":
+                    finish_reason = "length"
+
+        async for part in response.aiter_bytes():
+            size += len(part)
+            if size > 2_000_000:
+                raise ProviderError("response_too_large")
+            pending += decoder.decode(part)
+            # Some compatible gateways omit the SSE Content-Type header.
+            if not streaming:
+                streaming = pending.lstrip().startswith("data:")
+            if streaming:
+                lines = pending.replace("\r", "\n").split("\n")
+                pending = lines.pop()
+                for line in lines:
+                    await consume(line)
+        pending += decoder.decode(b"", final=True)
+        if not streaming:
+            return dict(json.loads(pending))
+        if pending:
+            await consume(pending.rstrip("\r"))
+        return {
+            "model": model,
+            "usage": usage,
+            "choices": [{"message": {"content": "".join(content)}, "finish_reason": finish_reason}],
+        }

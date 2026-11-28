@@ -433,7 +433,7 @@ class ResearchStore:
     async def audit(self, **values: Any) -> None:
         from uuid import uuid4
 
-        call_id = uuid4()
+        call_id = values.pop("call_id", uuid4())
         await self.put(RuntimeCall, {"id": call_id, "step_id": ACTIVE_STEP.get(), **values})
         if values["kind"] == "model":
             await self.events.model_call(call_id, values)

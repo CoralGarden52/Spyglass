@@ -1,0 +1,129 @@
+.report-charts {
+  margin-top: 32px;
+}
+.report-charts > h2 {
+  font-size: 20px;
+  margin-bottom: 16px;
+}
+.report-chart-mobile-hint {
+  display: none;
+}
+.report-chart {
+  overflow-x: auto;
+  margin: 0 0 20px;
+  padding: 20px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  break-inside: avoid;
+  animation: report-chart-enter 180ms ease-out;
+}
+.report-chart figcaption {
+  font-size: 16px;
+  font-weight: 600;
+}
+.report-chart p,
+.report-chart-note {
+  font-size: 13px;
+  color: #64748b;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.report-chart h3 {
+  font-size: 13px;
+  margin: 16px 0 6px;
+}
+.report-chart svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  min-width: 420px;
+  overflow: visible;
+}
+.report-chart svg text {
+  font-size: 12px;
+  fill: #334155;
+}
+.report-chart svg .chart-muted {
+  fill: #64748b;
+  font-size: 10px;
+}
+.report-chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  list-style: none;
+  padding: 0;
+  font-size: 12px;
+}
+.report-chart-legend li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.report-chart-legend i {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+}
+.report-chart summary {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  font-size: 13px;
+  transition: opacity 150ms;
+}
+.report-chart summary:active {
+  opacity: 0.65;
+}
+.report-chart-table {
+  overflow-x: auto;
+}
+.report-chart table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.report-chart th,
+.report-chart td {
+  padding: 8px;
+  border: 1px solid #e2e8f0;
+  text-align: left;
+}
+@keyframes report-chart-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@media (max-width: 600px) {
+  .report-chart-mobile-hint {
+    display: block;
+    font-size: 12px;
+    color: #64748b;
+  }
+  .report-chart {
+    padding: 10px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .report-chart {
+    animation: none;
+  }
+  .report-chart summary {
+    transition: none;
+  }
+}
+@media print {
+  .report-chart {
+    animation: none;
+    border-color: #ccc;
+  }
+  .report-chart details {
+    display: none;
+  }
+}

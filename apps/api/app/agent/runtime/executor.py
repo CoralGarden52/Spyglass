@@ -6,6 +6,7 @@ from langgraph.types import StateSnapshot
 from sqlalchemy import select
 
 from app.agent.agents.reporting import ReportingNodes
+from app.agent.hooks import HookRegistry
 from app.agent.runtime.checkpoint import (
     find_run_checkpoint,
     import_run_checkpoint,
@@ -35,9 +36,16 @@ class RunExecutor(Protocol):
 
 class ResearchRunner:
     def __init__(
-        self, resources: Resources, settings: Settings, model: ModelProvider, tools: ToolRegistry
+        self,
+        resources: Resources,
+        settings: Settings,
+        model: ModelProvider,
+        tools: ToolRegistry,
+        *,
+        hooks: HookRegistry | None = None,
     ):
         self.resources, self.settings, self.model, self.tools = resources, settings, model, tools
+        self.hooks = hooks if hooks is not None else HookRegistry()
 
     async def claim(self, store: ResearchStore) -> bool:
         async with store.sessions() as db:
@@ -89,6 +97,10 @@ class ResearchRunner:
         }
         failure = None
         try:
+            await self.hooks.emit(
+                "run_started",
+                {"run_id": str(run_id), "tenant_id": str(context.tenant_id), "status": "running"},
+            )
             async with asyncio.timeout(self.settings.run_timeout_seconds):
                 node_context = NodeContext(
                     store,
@@ -97,6 +109,7 @@ class ResearchRunner:
                     await store.definitions(),
                     research_brief=(run.request_json or {}).get("research_brief"),
                     knowledge=self.tools.knowledge,
+                    hooks=self.hooks,
                 )
                 async with postgres_checkpoint(self.settings) as checkpoint:
                     saved = await find_run_checkpoint(checkpoint, run)
@@ -169,6 +182,15 @@ class ResearchRunner:
         await asyncio.shield(
             store.status(state["status"], failure, assistant_reply=state.get("assistant_reply"))
         )
+        await self.hooks.emit(
+            "run_finished",
+            {
+                "run_id": str(run_id),
+                "tenant_id": str(context.tenant_id),
+                "status": state["status"],
+                "payload": {"report_draft_id": state.get("report_draft_id")},
+            },
+        )
         return state
 
     async def checkpoint(self, context: TenantContext, run_id: UUID) -> dict[str, Any]:
@@ -194,6 +216,7 @@ class ResearchRunner:
                 self.tools,
                 await store.definitions(),
                 knowledge=self.tools.knowledge,
+                hooks=self.hooks,
             )
             graph = build_graph(node_context, checkpoint, self.settings.research_max_repairs)
             return await graph.aget_state(saved.config)

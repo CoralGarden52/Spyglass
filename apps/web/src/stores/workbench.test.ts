@@ -5,7 +5,7 @@ afterEach(() => useWorkbench.getState().reset());
 test('private skill choices reset at the account boundary', () => {
   const store = useWorkbench.getState();
   store.setScenario('ai_llm');
-  store.setAdvanced(['market_landscape']);
+  store.setAdvanced(['business_model']);
   store.setAdvancedSelection('auto');
   store.setDraft('private draft');
   store.reset();

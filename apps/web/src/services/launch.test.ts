@@ -6,7 +6,7 @@ const input: RunInput = {
   user_message: 'Compare public products',
   mode: 'standard',
   scenario_skill_id: 'ai_llm',
-  advanced_skill_ids: ['market_landscape'],
+  advanced_skill_ids: ['business_model'],
   advanced_skill_selection: 'manual',
 };
 const stamp = '2026-10-20T01:00:00Z';

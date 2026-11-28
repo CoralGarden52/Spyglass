@@ -1,3 +1,4 @@
+import re
 from io import BytesIO
 from uuid import uuid4
 
@@ -196,7 +197,7 @@ def test_comparison_api_and_pdf_share_sources_through_edit_and_reload(api_client
     assert "Human decision" in edited_body and "[99]" not in edited_body
     assert sources[0]["excerpt"] not in edited_body
     assert edited_body.count("参考来源") == 1
-    assert all(edited_body.count(ref["url"]) == 1 for ref in refs)
+    assert sorted(re.findall(r"https?://\S+", edited_body)) == sorted(ref["url"] for ref in refs)
     edited_links = [
         annotation.get_object().get("/A", {}).get("/URI")
         for page in edited_reader.pages

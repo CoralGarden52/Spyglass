@@ -309,7 +309,9 @@ async def test_analyst_gets_historical_background_without_mixing_current_evidenc
         )
     )
     events = SimpleNamespace(
-        start_tool=AsyncMock(side_effect=lambda *a, **k: uuid4()), finish_tool=AsyncMock()
+        start_tool=AsyncMock(side_effect=lambda *a, **k: uuid4()),
+        finish_tool=AsyncMock(),
+        emit=AsyncMock(),
     )
     evidence = [{"id": str(current_id), "excerpt": "Current fixture finding"}]
     store = SimpleNamespace(

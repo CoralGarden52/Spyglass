@@ -367,12 +367,19 @@ export function ResearchSession() {
               key={id}
               threadId={id}
               selection={
-                run?.selection ?? {
-                  mode: project.data.data.mode,
-                  scenario_skill_id: project.data.data.scenario_skill_id,
-                  advanced_skill_ids: [],
-                  advanced_skill_selection: 'manual',
-                }
+                run?.selection
+                  ? {
+                      ...run.selection,
+                      advanced_skill_ids: run.selection.advanced_skill_ids?.filter(
+                        (skill) => skill !== 'market_landscape',
+                      ),
+                    }
+                  : {
+                      mode: project.data.data.mode,
+                      scenario_skill_id: project.data.data.scenario_skill_id,
+                      advanced_skill_ids: [],
+                      advanced_skill_selection: 'manual',
+                    }
               }
               running={sortedRuns.some(activeRun) || activeRun(run)}
               onCreated={(nextId) => setChosen({ threadId: id, runId: nextId })}
@@ -440,7 +447,7 @@ export function ResearchSession() {
           </div>
           <div className="report-scroll">
             {typeof reportId === 'string' ? (
-              <SavedReport key={reportId} id={reportId} view={reportTab} />
+              <SavedReport key={reportId} id={reportId} view={reportTab} threadId={id} />
             ) : (
               <div className="session-empty">
                 <BookOpen size={32} />

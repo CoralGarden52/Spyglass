@@ -33,6 +33,50 @@ uv run ruff check apps/api
 uv run mypy
 ```
 
+## MCP stdio 研究工具（S4d）
+
+独立入口 `scripts/run_mcp.py` 向本机 MCP 客户端暴露 `deepseek_search` 和 `web_fetch`；无需启动 FastAPI、PostgreSQL 或 Redis。它只调用公开资料工具，不创建 Run、生成报告或访问租户知识库。协议适配使用标准库和已有依赖，未引入 `mcp` / `fastmcp`，`pyproject.toml` 和 `uv.lock` 不变。
+
+先安装锁定依赖，在仓库根 `.env` 中设置 `DEEPSEEK3_API_KEY`，然后启动：
+
+```powershell
+uv sync --frozen
+uv run --frozen python scripts/run_mcp.py
+```
+
+也可从任意目录执行 `uv --directory D:/github/Spyglass run --frozen python scripts/run_mcp.py`，将路径换成本机仓库绝对路径。服务启动时通过 `Settings` 读取仓库根 `.env`；搜索未配置密钥时返回 `DEEPSEEK3_API_KEY is not configured`，`web_fetch` 仍可使用。搜索会使用该密钥对应的供应商配额。
+
+Claude Code 的项目级 `.mcp.json` 配置如下（已有配置时合并 `mcpServers`）：
+
+```json
+{
+  "mcpServers": {
+    "spyglass": {
+      "type": "stdio",
+      "command": "uv",
+      "args": ["--directory", "D:/github/Spyglass", "run", "--frozen", "python", "scripts/run_mcp.py"]
+    }
+  }
+}
+```
+
+Codex 在用户级 `~/.codex/config.toml` 中添加：
+
+```toml
+[mcp_servers.spyglass]
+command = "uv"
+args = ["--directory", "D:/github/Spyglass", "run", "--frozen", "python", "scripts/run_mcp.py"]
+```
+
+`uv` 必须在客户端进程的 PATH 中，也可将 `command` 改为 uv 的绝对路径。密钥保留在本地 `.env` / 环境变量中，不写入 MCP 配置。客户端负责启动子进程并通过 stdio 交互，无需另开常驻服务。
+
+- `deepseek_search` 参数：`query` 为 1–128 字符的非空白字符串；`count` 为 1–20 的整数，默认 5；`need_content` 为布尔值，默认 false。
+- `web_fetch` 参数：`url` 为字符串，最长 2000 字符；复用 SafeFetcher 的 SSRF、DNS/IP 固定、重定向、robots 和响应大小限制。
+- 每行一个 UTF-8 JSON-RPC 消息，stdout 仅输出协议消息；支持 `initialize` → `notifications/initialized`、`ping`、`tools/list`、`tools/call`。协商版本为 `2025-06-18`、`2025-03-26`、`2024-11-05`，其他版本返回本端支持的 `2025-06-18`，由客户端决定兼容性。
+- 成功工具结果放在 `result.content[{type:"text",text:JSON字符串}]`；本切片按调用约定将工具失败也返回为 JSON-RPC `error`。返回副本递归脱敏已配置密钥、疑似凭证和邮箱，来源 URL 去掉查询参数及 fragment；错误不回显输入、供应商响应或堆栈。
+
+隔离测试：`uv run pytest apps/api/tests/unit/test_mcp_server.py -q`。这些测试使用 mock HTTP/DNS，并包含真实子进程的 stdio 握手、工具发现、无密钥错误、SSRF 拒绝和 EOF 退出，不进行真实供应商搜索。
+
 ## 本地开发（Windows PowerShell / Linux）
 
 需要 Node.js ≥22.12、Python 3.13、uv 0.11.2 和可用的 Docker Compose。已锁定 npm 与 Python 依赖，当前使用 React 19/Vite/TailwindCSS/Zustand/React Router/TanStack Query/Framer Motion 与 FastAPI/SQLAlchemy/Alembic。
@@ -113,6 +157,7 @@ npm run test:e2e
 - `GET /users/me`：当前真实用户及成员关系解析出的个人 Tenant。令牌为 256 位随机值，数据库只存 SHA-256 摘要；sg_session 为 HttpOnly/SameSite=Lax Cookie，默认过期 24 小时。没有 JWT/localStorage 令牌。
 - `POST /auth/logout`：数据库撤销当前会话并清除 Cookie；旧令牌不能继续访问。
 - `GET/POST /research`、`GET /research/{id}`、`POST /threads`、`GET /threads/{id}`、`GET /threads/{id}/messages`：私有资源都要求认证和有效成员关系；查询强制 Tenant 过滤，跨账户猜 UUID 返回 404。请求不接受 tenant_id。
+- `POST /api/v1/threads/{thread_id}/questions`：接收 `{quoted_text, question}`，分别限制 1–4000、1–1000 字符；要求认证、可信 Origin、CSRF 和 Idempotency-Key。并行调用既有 DeepSeek Search（8 条）及租户知识库，再附加最近 Run 的相关有效证据，生成带引用的回答并原子保存两条消息。完整请求限时 60 秒；同键同内容返回原回答，同键异内容 409；搜索未配置返回 503 / `search_unconfigured` 并提示 `DEEPSEEK3_API_KEY`。引用详情随回答返回并存入消息，可从消息历史恢复；不生成新 Run、不改写报告。本切片仅后端，协议和验收见 TECHNICAL 第 26 节。
 - 所有写请求要求准确匹配白名单的 Origin；已认证写请求还需从 sg_csrf Cookie 读取并通过 X-CSRF-Token 提交，服务器校验绑定会话的摘要。登录/注册有 Redis 原子计数限流（默认每来源 IP/接口 5 次/60 秒）；Redis 不可用时认证写入失败关闭，不降级成无限尝试。外部 API 客户端也需显式设置可信 Origin。
 - 创建 Project/Thread 必须带 8–128 字符 Idempotency-Key；同键同内容返回原实体，同键不同内容返回 409。鉴权接口依赖邮箱唯一约束和会话撤销，不将注册或登出重试伪装成新业务实体。
 
@@ -174,3 +219,9 @@ LLM 内容只使用 `summary`；列表使用 `snippet`。`date` 是唯一发布�
 生产提示词与模板不绑定任何产品。检索按输入产品逐一覆盖产品、价格、评价；**同一 Run 内每个产品每个方向最多搜索一次**。价格套餐、版本和额度合并检索，不拆成多次；快速模式每个产品最多 3 次，标准/深度模式只在需要市场研究时增加 1 次，每个产品最多 4 次。深度模式不再扩大同方向搜索次数。空结果、低相关结果、供应商失败和 Reviewer 返工均不自动追加收费搜索；使用已有证据，缺失项标明证据不足。配额在调用前写入既有 ToolCall 表，按 Tenant/Run 隔离，并发或重新进入节点不能重复消耗。列表展示 title、snippet、完整 URL、UTC date、site_name/site_icon（缺失或加载失败有默认图标）；LLM 只读取 summary 内容及元数据。有界上下文按产品/类别轮转，超长摘要只取标记过的前缀，数据库保留原始摘要。
 
 业务账户的付费端到端诊断需显式传入邮箱和研究文本：`scripts/check_run.py --email ... --message ...`，密码从 `SPYGLASS_CHECK_PASSWORD` 环境变量读取。它会创建真实项目并保存真实联网结果；普通测试的受控 Provider 只存在于独立测试数据库。
+
+## S6：报告图表与输出脱敏
+
+只读报告新增本地 SVG 图表，PDF 使用现有 ReportLab 生成对应矢量图，无新增依赖或远程图表服务。雷达图和定位散点图读取 `competitive_assessment`；定价图按 `pricing_comparison` 定位产品，从已有 `sections.analysis.plans` 读取金额、币种、计费单位和来源，仅比较同口径的最低付费金额；评价图读取 `sentiment_summary.overall` 的四分类计数。缺失评分不补零，缺失价格标明“未披露”，没有时间序列时显示分布柱状图，不生成折线趋势。图表位于正文之后，人工编辑不反写结构化研究数据。
+
+`infrastructure/desensitize.py` 统一遮蔽邮箱、中国大陆手机号（含 +86 / 0086）、常见 Key / Bearer / JWT / 长 token、身份证和通过 Luhn 校验的银行卡号。消息读取、即时问答、SSE/事件历史、追踪 JSON 下载的数据接口及 PDF 渲染均在输出边界处理，保留原始 Message、报告、证据、引用 ID 和审计哈希；公开模型流沿用既有审计脱敏出口，额外处理跨批次敏感内容。普通中文姓名不自动遮蔽。详细验收见 `TECHNICAL.md` 的 S6 记录。

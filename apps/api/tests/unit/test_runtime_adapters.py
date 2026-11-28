@@ -158,7 +158,7 @@ async def test_known_price_without_currency_is_rejected_at_node_boundary() -> No
     provider = SimpleNamespace(
         generate=AsyncMock(return_value=ModelReply(data=payload, model="fixture"))
     )
-    store = SimpleNamespace(audit=AsyncMock())
+    store = SimpleNamespace(audit=AsyncMock(), events=SimpleNamespace(emit=AsyncMock()))
     context = NodeContext(store, provider, None, {})
     with pytest.raises(ProviderError, match="schema_error"):
         await context.call("analyst", "Controlled test", {}, PricingResult.model_json_schema())

@@ -27,3 +27,14 @@ export const archiveProject = (id: string, key: string) =>
     method: 'DELETE',
     headers: { 'Idempotency-Key': key },
   });
+
+export type QuestionInput = components['schemas']['QuestionRequest'];
+export type QuestionResult = components['schemas']['QuestionResponse'];
+
+export const askQuestion = (threadId: string, input: QuestionInput, key: string) =>
+  request<QuestionResult>(`/threads/${encodeURIComponent(threadId)}/questions`, {
+    method: 'POST',
+    headers: { 'Idempotency-Key': key },
+    body: JSON.stringify(input),
+    signal: AbortSignal.timeout(75_000),
+  });

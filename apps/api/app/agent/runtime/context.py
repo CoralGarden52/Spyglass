@@ -3,14 +3,17 @@ from __future__ import annotations
 import asyncio
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 from jsonschema import Draft202012Validator, FormatChecker, ValidationError
 from pydantic import BaseModel
 from pydantic import ValidationError as ModelValidationError
 
 from app.agent.agents.prompts import BRIEF_POLICY, WRITING_STYLE
+from app.agent.hooks import ACTIVE_NODE, HookPoint, HookRegistry, payload_summary
 from app.agent.runtime.contracts import ModelInput, ModelProvider, Role
 from app.agent.runtime.evidence_context import evidence_context
+from app.agent.runtime.model_stream import generate_streamed
 from app.agent.skills.contracts import SCHEMAS
 from app.agent.tools.registry import ToolRegistry
 from app.infrastructure.providers.chat import ProviderError
@@ -30,11 +33,37 @@ class NodeContext:
         research_brief: dict[str, Any] | None = None,
         *,
         knowledge: KnowledgeStore | None = None,
+        hooks: HookRegistry | None = None,
     ):
         self.store, self.model, self.tools, self.definitions = store, model, tools, definitions
         self.knowledge = knowledge
+        self.hooks = hooks if hooks is not None else HookRegistry()
         self.research_brief = research_brief
         self.resuming = False
+
+    async def emit_hook(
+        self,
+        point: HookPoint,
+        *,
+        role: Role | None = None,
+        tool: str | None = None,
+        status: str | None = None,
+        payload: dict[str, Any] | None = None,
+    ) -> None:
+        if not self.hooks.has_hooks(point):
+            return
+        await self.hooks.emit(
+            point,
+            {
+                "run_id": str(self.store.run_id),
+                "tenant_id": str(self.store.context.tenant_id),
+                "node": ACTIVE_NODE.get(),
+                "role": role,
+                "tool": tool,
+                "status": status,
+                "payload": payload if payload is not None else {},
+            },
+        )
 
     async def call(
         self,
@@ -51,21 +80,44 @@ class NodeContext:
         if isinstance(context.get("untrusted_evidence"), list):
             context = {
                 **context,
-                "untrusted_evidence": evidence_context(context["untrusted_evidence"], role),
+                "untrusted_evidence": evidence_context(
+                    context["untrusted_evidence"], role, query=self._evidence_query(role, context)
+                ),
             }
         document = schema.model_json_schema() if isinstance(schema, type) else schema
         started = datetime.now(UTC)
+        call_id = uuid4()
+        input_summary = {
+            "output_schema": document.get("title"),
+            "context_fields": list(context),
+            "item_counts": {
+                key: len(value)
+                for key, value in context.items()
+                if isinstance(value, (list, dict))
+            },
+        }
+        call = ModelInput(
+            role=role,
+            instructions=instructions + "\n" + WRITING_STYLE,
+            context=context,
+            output_schema=document,
+            prompt_version=version,
+        )
         model, usage, output_hash, error = None, None, None, None
         try:
-            reply = await self.model.generate(
-                ModelInput(
-                    role=role,
-                    instructions=instructions + "\n" + WRITING_STYLE,
-                    context=context,
-                    output_schema=document,
-                    prompt_version=version,
-                )
+            await self.emit_hook("before_model", role=role, payload=payload_summary(context))
+            await self.store.events.emit(
+                "model.started",
+                {
+                    "call_id": str(call_id),
+                    "role": role,
+                    "prompt_version": version,
+                    "output_schema": document.get("title"),
+                    "input_summary": input_summary,
+                    "estimated_max_tokens": call.max_tokens,
+                },
             )
+            reply = await generate_streamed(self.model, call, self.store.events, call_id)
             model, usage = reply.model, reply.usage
             Draft202012Validator(document, format_checker=FormatChecker()).validate(reply.data)
             validate_fact_policy(reply.data)
@@ -102,19 +154,12 @@ class NodeContext:
             raise
         finally:
             await self.store.audit(
+                call_id=call_id,
                 kind="model",
                 name=role,
                 prompt_version=version,
                 input_hash=digest(context),
-                input_summary_json={
-                    "output_schema": document.get("title"),
-                    "context_fields": list(context),
-                    "item_counts": {
-                        key: len(value)
-                        for key, value in context.items()
-                        if isinstance(value, (list, dict))
-                    },
-                },
+                input_summary_json=input_summary,
                 output_hash=output_hash,
                 model=model,
                 usage_json=usage,
@@ -123,6 +168,49 @@ class NodeContext:
                 started_at=started,
                 ended_at=datetime.now(UTC),
             )
+            await self.emit_hook(
+                "after_model",
+                role=role,
+                status=(
+                    "cancelled"
+                    if error == "cancelled"
+                    else "completed"
+                    if output_hash is not None
+                    else "failed"
+                ),
+                payload={"output_hash": output_hash},
+            )
+
+    def _evidence_query(self, role: Role, context: dict[str, Any]) -> str:
+        plan = context.get("plan", {})
+        brief = context.get("research_brief", {})
+        request = context.get("request", {})
+        parts = []
+        if role == "analyst":
+            skill_id = context.get("skill_id", "")
+            skill = self.definitions.get(skill_id)
+            if skill is not None:
+                parts.append(skill["manifest"]["name"])
+            parts.extend([skill_id, context.get("skill_input", {}).get("user_request", "")])
+        elif role in {"collector", "normalizer"}:
+            parts.append(plan.get("scope", ""))
+        else:
+            parts.append(request if isinstance(request, str) else request.get("user_message", ""))
+        names = [
+            name for source in (context, plan, brief) for name in source.get("competitor_names", [])
+        ]
+        if not names:
+            names = sorted(
+                {
+                    name
+                    for row in context["untrusted_evidence"]
+                    if (name := (row.get("locator") or {}).get("competitor_name"))
+                }
+            )
+        parts.extend(names)
+        parts.extend(brief.get(key, "") for key in ("subject", "domain", "extra"))
+        parts.extend(brief.get("dimensions", []))
+        return " ".join(dict.fromkeys(part.strip() for part in parts if part.strip()))
 
     async def tool(
         self,
@@ -138,6 +226,7 @@ class NodeContext:
         if call_id is None:
             return []
         try:
+            await self.emit_hook("before_tool", tool=name, payload=payload_summary(args))
             result = await self.tools.execute(
                 name,
                 args,
@@ -172,6 +261,12 @@ class NodeContext:
                 error_code=error,
                 started_at=started,
                 ended_at=datetime.now(UTC),
+            )
+            await self.emit_hook(
+                "after_tool",
+                tool=name,
+                status="cancelled" if error == "cancelled" else "failed" if error else "completed",
+                payload={"result_count": len(result) if result is not None else None},
             )
 
 

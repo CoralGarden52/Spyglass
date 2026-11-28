@@ -11,6 +11,7 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.platypus import Flowable, HRFlowable, LongTable, Paragraph, Spacer, TableStyle
 
 from app.domain.report_document import DocumentNode
+from app.infrastructure.desensitize import desensitize, desensitize_parts
 
 pdfmetrics.registerFontFamily(
     "STSong-Light",
@@ -31,8 +32,16 @@ def inline(node: DocumentNode, citation_urls: Mapping[str, str] | None = None) -
     if node.type == "hardBreak":
         return "<br/>"
     if node.type != "text":
-        return "".join(inline(child, citation_urls) for child in node.content or [])
-    result = escape(node.text or "").replace("\n", "<br/>")
+        children = node.content or []
+        texts = desensitize_parts([child.text or "" for child in children])
+        return "".join(
+            inline(
+                child.model_copy(update={"text": text}) if child.type == "text" else child,
+                citation_urls,
+            )
+            for child, text in zip(children, texts, strict=True)
+        )
+    result = escape(desensitize(node.text or "")).replace("\n", "<br/>")
     for mark in node.marks or []:
         attrs = mark.attrs or {}
         tag = {"bold": "b", "italic": "i", "underline": "u", "strike": "strike"}.get(mark.type)
@@ -51,7 +60,7 @@ def inline(node: DocumentNode, citation_urls: Mapping[str, str] | None = None) -
             if style:
                 result = f"<font {' '.join(style)}>{result}</font>"
         elif mark.type == "link":
-            href = attrs["href"]
+            href = desensitize(attrs["href"])
             if href.startswith("#evidence-"):
                 href = (citation_urls or {}).get(href.removeprefix("#evidence-"), href)
             if not href.startswith("#"):

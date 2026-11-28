@@ -6,12 +6,14 @@ from app.application.auth import AuthService, TenantContext
 from app.core.config import Settings
 from app.domain.errors import DomainError
 from app.domain.run_schemas import RunEventView
+from app.infrastructure.desensitize import desensitize_data
 from app.infrastructure.event_store import TERMINAL, EventStore
 from app.infrastructure.resources import Resources
 from app.infrastructure.run_read_repository import RunReadRepository
 
 
 def sse_frame(event: RunEventView) -> str:
+    event = event.model_copy(update={"payload": desensitize_data(event.payload)})
     return f"id: {event.event_id}\nevent: {event.type}\ndata: {event.model_dump_json()}\n\n"
 
 

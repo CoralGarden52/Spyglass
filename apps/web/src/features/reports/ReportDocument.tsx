@@ -9,7 +9,9 @@ import { documentForReport, type ReportData } from './documentContent';
 import { documentExtensions } from './documentExtensions';
 import { DocumentToolbar } from './DocumentToolbar';
 import { PricingDetails } from './ReportSupplements';
+import { ReportCharts } from './ReportCharts';
 import { EvidenceDialog } from './ProjectReports';
+import { ReportQuestionSelection } from './ReportQuestionSelection';
 import '../../styles/report-document.css';
 
 function DocumentOutline({ editor }: { editor: Editor }) {
@@ -105,7 +107,13 @@ function DocumentTitle({
   );
 }
 
-export function ReportDocumentView({ report }: { report: ReportData }) {
+export function ReportDocumentView({
+  report,
+  threadId,
+}: {
+  report: ReportData;
+  threadId?: string;
+}) {
   const editor = useEditor({
     extensions: documentExtensions,
     content: documentForReport(report, true),
@@ -153,6 +161,7 @@ export function ReportDocumentView({ report }: { report: ReportData }) {
         )}
         <EditorContent editor={editor} />
         <PricingDetails report={report} onEvidence={setEvidence} />
+        <ReportCharts report={report} />
         {editor && (
           <footer className="document-paper-footer">
             <Check size={14} />
@@ -162,6 +171,9 @@ export function ReportDocumentView({ report }: { report: ReportData }) {
         )}
       </article>
       {editor && <DocumentOutline editor={editor} />}
+      {editor && threadId && (
+        <ReportQuestionSelection key={threadId} editor={editor} threadId={threadId} />
+      )}
       {evidence && <EvidenceDialog id={evidence} onClose={() => setEvidence(null)} />}
     </div>
   );

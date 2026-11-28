@@ -112,6 +112,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/threads/{thread_id}/questions': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Question */
+    post: operations['question_api_v1_threads__thread_id__questions_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/research/intake': {
     parameters: {
       query?: never;
@@ -771,6 +788,32 @@ export interface components {
       competitors: string[];
       /** Rows */
       rows: components['schemas']['ComparisonRow'][];
+    };
+    /** CompetitiveAssessment */
+    CompetitiveAssessment: {
+      /** Dimensions */
+      dimensions: string[];
+      /** Scores */
+      scores: {
+        [key: string]: {
+          [key: string]: components['schemas']['CompetitiveScore'];
+        };
+      };
+      /** Weights */
+      weights: {
+        [key: string]: number;
+      };
+      /** Methodology */
+      methodology: string;
+    };
+    /** CompetitiveScore */
+    CompetitiveScore: {
+      /** Score */
+      score?: number | null;
+      /** Evidence Ids */
+      evidence_ids?: string[];
+      /** Explanation */
+      explanation: string;
     };
     /** CompetitorInput */
     CompetitorInput: {
@@ -1648,6 +1691,68 @@ export interface components {
        */
       deepseek_search: 'configured' | 'unconfigured';
     };
+    /** QuestionAnswer */
+    QuestionAnswer: {
+      /** Text */
+      text: string;
+      /** Evidence Ids */
+      evidence_ids: string[];
+      /** Citations */
+      citations: components['schemas']['QuestionCitation'][];
+    };
+    /** QuestionCitation */
+    QuestionCitation: {
+      /**
+       * Evidence Id
+       * Format: uuid
+       */
+      evidence_id: string;
+      /** Url */
+      url: string;
+      /** Title */
+      title: string;
+      /** Excerpt */
+      excerpt: string;
+      /**
+       * Source Kind
+       * @enum {string}
+       */
+      source_kind: 'search' | 'knowledge' | 'run';
+      /**
+       * Collected At
+       * Format: date-time
+       */
+      collected_at: string;
+      /** Published At */
+      published_at?: string | null;
+    };
+    /** QuestionRequest */
+    QuestionRequest: {
+      /** Quoted Text */
+      quoted_text: string;
+      /** Question */
+      question: string;
+    };
+    /** QuestionResponse */
+    QuestionResponse: {
+      /**
+       * Schema Version
+       * @default 1
+       * @constant
+       */
+      schema_version: 1;
+      answer: components['schemas']['QuestionAnswer'];
+      /**
+       * Message Id
+       * Format: uuid
+       */
+      message_id: string;
+      /**
+       * Answer Message Id
+       * Format: uuid
+       */
+      answer_message_id: string;
+    };
     /** ReadinessResponse */
     ReadinessResponse: {
       /**
@@ -1794,6 +1899,7 @@ export interface components {
       key_findings?: components['schemas']['ReportParagraph'][];
       /** Actions */
       actions?: components['schemas']['ReportAction'][];
+      competitive_assessment?: components['schemas']['CompetitiveAssessment'] | null;
     };
     /** ReportEdit */
     ReportEdit: {
@@ -2170,7 +2276,7 @@ export interface components {
         | 'ai_llm'
         | 'finance';
       /** Advanced Skill Ids */
-      advanced_skill_ids?: ('market_landscape' | 'business_model' | 'strategic_recommendation')[];
+      advanced_skill_ids?: ('business_model' | 'strategic_recommendation')[];
       /**
        * Advanced Skill Selection
        * @default manual
@@ -2190,6 +2296,38 @@ export interface components {
        */
       schema_version: 1;
       data: components['schemas']['RunView'];
+    };
+    /**
+     * RunSelection
+     * @description Read frozen selections, including market when it was an optional Skill.
+     */
+    RunSelection: {
+      /**
+       * Mode
+       * @default standard
+       * @enum {string}
+       */
+      mode: 'quick' | 'standard' | 'deep';
+      /**
+       * Scenario Skill Id
+       * @default general_analysis
+       * @enum {string}
+       */
+      scenario_skill_id:
+        | 'general_analysis'
+        | 'ecommerce'
+        | 'internet_product'
+        | 'hardware_iot'
+        | 'ai_llm'
+        | 'finance';
+      /** Advanced Skill Ids */
+      advanced_skill_ids?: ('market_landscape' | 'business_model' | 'strategic_recommendation')[];
+      /**
+       * Advanced Skill Selection
+       * @default manual
+       * @enum {string}
+       */
+      advanced_skill_selection: 'manual' | 'auto';
     };
     /** RunView */
     RunView: {
@@ -2227,7 +2365,7 @@ export interface components {
       } | null;
       /** Report Id */
       report_id?: string | null;
-      selection?: components['schemas']['Selection'];
+      selection?: components['schemas']['RunSelection'];
       research_brief?: components['schemas']['ResearchBrief'] | null;
     };
     /**
@@ -2314,7 +2452,7 @@ export interface components {
         | 'ai_llm'
         | 'finance';
       /** Advanced Skill Ids */
-      advanced_skill_ids?: ('market_landscape' | 'business_model' | 'strategic_recommendation')[];
+      advanced_skill_ids?: ('business_model' | 'strategic_recommendation')[];
       /**
        * Advanced Skill Selection
        * @default manual
@@ -3436,6 +3574,124 @@ export interface operations {
       };
       /** @description Service Unavailable */
       503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorResponse'];
+        };
+      };
+    };
+  };
+  question_api_v1_threads__thread_id__questions_post: {
+    parameters: {
+      query?: never;
+      header: {
+        'Idempotency-Key': string;
+      };
+      path: {
+        thread_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['QuestionRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['QuestionResponse'];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorResponse'];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorResponse'];
+        };
+      };
+      /** @description Not Found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorResponse'];
+        };
+      };
+      /** @description Conflict */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorResponse'];
+        };
+      };
+      /** @description Unprocessable Content */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorResponse'];
+        };
+      };
+      /** @description Too Many Requests */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorResponse'];
+        };
+      };
+      /** @description Internal Server Error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorResponse'];
+        };
+      };
+      /** @description Bad Gateway */
+      502: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorResponse'];
+        };
+      };
+      /** @description Service Unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ErrorResponse'];
+        };
+      };
+      /** @description Gateway Timeout */
+      504: {
         headers: {
           [name: string]: unknown;
         };

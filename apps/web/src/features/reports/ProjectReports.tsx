@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { ContentPlaceholder } from '../../components/ContentPlaceholder';
 import { useQuery } from '@tanstack/react-query';
 import { useLocation } from 'react-router';
@@ -26,6 +26,10 @@ import {
 } from './reportPresentation';
 import { CitationLink } from './CitationLink';
 import { PricingDetails, ReportOverview } from './ReportSupplements';
+
+const ReportDocumentView = lazy(() =>
+  import('./ReportDocument').then((module) => ({ default: module.ReportDocumentView })),
+);
 
 function SourceIdentity({ result }: { result: components['schemas']['SearchResultMetadata'] }) {
   const [failed, setFailed] = useState(false);
@@ -149,11 +153,13 @@ export function SavedReport({
   view = 'content',
   version,
   sectionAnchors = true,
+  threadId,
 }: {
   id: string;
   view?: 'content' | 'outline' | 'sources';
   version?: number;
   sectionAnchors?: boolean;
+  threadId?: string;
 }) {
   const query = useQuery({
     queryKey: ['report', id, version],
@@ -179,6 +185,16 @@ export function SavedReport({
     );
   if (!query.data) return null;
   const report = query.data.data;
+  if (threadId && view === 'content')
+    return (
+      <Suspense fallback={<ContentPlaceholder />}>
+        <ReportDocumentView
+          key={`${id}-${report.viewed_version}`}
+          report={report}
+          threadId={threadId}
+        />
+      </Suspense>
+    );
   const numbers = citationNumbers(report.references ?? []);
   const sourceUrls = new Map(report.references?.map((ref) => [ref.evidence_id, ref.url]));
   const searchSources = report.search_sources ?? [];

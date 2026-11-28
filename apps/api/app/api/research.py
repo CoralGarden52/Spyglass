@@ -1,12 +1,16 @@
+import asyncio
 from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Query, Request
 
+from app.application.question import QuestionService
 from app.application.research import ResearchService
 from app.application.research_intake import ResearchIntakeService
 from app.core.dependencies import Context, Database, IdempotencyKey, WriteContext
 from app.core.errors import ErrorResponse
+from app.domain.errors import DomainError
+from app.domain.question import QuestionRequest, QuestionResponse
 from app.domain.research_brief import IntakeRequest, IntakeResponse
 from app.domain.schemas import (
     MessageList,
@@ -17,8 +21,45 @@ from app.domain.schemas import (
     ThreadList,
     ThreadResult,
 )
+from app.infrastructure.desensitize import desensitize_data
+from app.infrastructure.providers.chat import ProviderError
 
 router = APIRouter(prefix="/api/v1", tags=["research"])
+QUESTION_TIMEOUT_SECONDS = 60
+
+
+@router.post(
+    "/threads/{thread_id}/questions",
+    response_model=QuestionResponse,
+    responses={code: {"model": ErrorResponse} for code in (502, 504)},
+)
+async def question(
+    thread_id: UUID,
+    payload: QuestionRequest,
+    request: Request,
+    db: Database,
+    context: WriteContext,
+    key: IdempotencyKey,
+) -> QuestionResponse:
+    runner = request.app.state.executor.runner
+    try:
+        async with asyncio.timeout(QUESTION_TIMEOUT_SECONDS):
+            response = await QuestionService(db, context, runner.model, runner.tools).ask(
+                thread_id, payload, key
+            )
+            return QuestionResponse.model_validate(desensitize_data(response.model_dump()))
+    except TimeoutError:
+        raise DomainError(504, "question_timeout", "问答超时，请使用相同幂等键重试") from None
+    except ProviderError as exc:
+        code = str(exc)
+        if code in {"question_invalid_answer", "question_missing_evidence"}:
+            raise DomainError(502, code, "回答未通过证据校验，请重试") from None
+        message = (
+            "搜索未配置：请设置 DEEPSEEK3_API_KEY"
+            if code == "search_unconfigured"
+            else "问答检索或生成服务暂不可用，请重试"
+        )
+        raise DomainError(503, code, message) from None
 
 
 @router.post(
