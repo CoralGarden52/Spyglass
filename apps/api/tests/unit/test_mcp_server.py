@@ -90,7 +90,7 @@ async def test_list_exposes_only_stateless_tools_with_registry_schemas():
     assert schema["additionalProperties"] is False
     assert schema["properties"]["query"]["type"] == "string"
     assert schema["properties"]["count"] == {
-        "default": 5,
+        "default": 3,
         "minimum": 1,
         "maximum": 20,
         "title": "Count",
@@ -111,7 +111,7 @@ async def test_search_call_uses_real_registry_and_mock_http(public_dns, options)
         assert req.headers["Authorization"] == "Bearer fixture-search-key"
         assert (
             json.loads(req.content)
-            == {"query": "竞品 pricing", "count": 5, "need_content": False} | options
+            == {"query": "竞品 pricing", "count": 3, "need_content": False} | options
         )
         return httpx.Response(
             200,

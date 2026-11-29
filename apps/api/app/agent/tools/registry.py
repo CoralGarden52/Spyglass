@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
 class SearchArgs(Contract):
     query: str = Field(min_length=1, max_length=128, pattern=r"\S")
-    count: int = Field(default=5, ge=1, le=20)
+    count: int = Field(default=3, ge=1, le=20)
     need_content: bool = False
 
 

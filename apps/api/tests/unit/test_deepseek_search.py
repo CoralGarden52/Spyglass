@@ -163,7 +163,7 @@ def test_search_count_rejects_values_outside_one_to_twenty(count):
         SearchArgs(query="Alpha", count=count)
 
 
-async def test_twenty_results_request_content_and_prefer_bounded_full_text(monkeypatch):
+async def test_small_count_request_content_and_prefer_bounded_full_text(monkeypatch):
     from app.agent.tools import registry
 
     async def safe(url):
@@ -173,7 +173,7 @@ async def test_twenty_results_request_content_and_prefer_bounded_full_text(monke
 
     async def handler(request):
         payload = json.loads(request.content)
-        assert payload["count"] == 20 and payload["need_content"] is True
+        assert payload["count"] == 3 and payload["need_content"] is True
         return httpx.Response(
             200,
             json={
@@ -195,10 +195,10 @@ async def test_twenty_results_request_content_and_prefer_bounded_full_text(monke
             client, Settings(_env_file=None, deepseek3_api_key="fixture")
         ).execute(
             "deepseek_search",
-            {"query": "Alpha", "count": 20, "need_content": True},
+            {"query": "Alpha", "count": 3, "need_content": True},
             ["deepseek_search"],
         )
-    assert len(rows) == 20
+    assert len(rows) == 3
     assert all(row["origin"] == "search_content" and len(row["excerpt"]) == 14000 for row in rows)
     assert rows[0]["excerpt"].startswith("Full body.")
     assert rows[0]["search_result"]["summary"] == "Search summary"

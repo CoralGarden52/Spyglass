@@ -65,11 +65,11 @@ class SearchTask(Contract):
     query: str = Field(min_length=1, max_length=128, pattern=r"\S")
     category: Literal["product", "pricing", "review", "market"]
     competitor_name: str | None = Field(default=None, max_length=200)
-    search_index: int = Field(default=0, ge=0, le=2)
+    search_index: int = Field(default=0, ge=0, le=4)
 
 
 class CollectionPlan(Contract):
-    searches: list[SearchTask] = Field(max_length=80)
+    searches: list[SearchTask] = Field(max_length=120)
 
 
 class ProfileDraft(Contract):

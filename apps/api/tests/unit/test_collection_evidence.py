@@ -128,7 +128,7 @@ async def test_collection_fetches_only_high_relevance_incomplete_hits(
         requests.append(request)
         if request.method == "POST":
             args = json.loads(request.content)
-            assert args["count"] == 20 and args["need_content"] is True
+            assert args["count"] == 3 and args["need_content"] is True
             return httpx.Response(
                 200,
                 json={
@@ -280,7 +280,7 @@ async def test_saved_search_can_finish_fetch_on_resume_and_origins_remain_distin
     assert context.model.generate.await_count == 0
 
 
-@pytest.mark.parametrize("prior_count", [76, 80])
+@pytest.mark.parametrize("prior_count", [116, 120])
 async def test_collector_respects_total_run_budget_across_replanning(prior_count):
     requests = []
 
@@ -299,8 +299,8 @@ async def test_collector_respects_total_run_budget_across_replanning(prior_count
         resumed = await collection_context(client, store=context.store)
         with pytest.raises(ProviderError, match="^collection_unavailable$"):
             await CollectionNodes(resumed).collector({})
-    assert len(requests) == 80 - prior_count
-    assert len(await context.store.rows(ToolCall)) == 80
+    assert len(requests) == 120 - prior_count
+    assert len(await context.store.rows(ToolCall)) == 120
     assert resumed.model.generate.await_count == 0
 
 

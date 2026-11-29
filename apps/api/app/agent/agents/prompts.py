@@ -131,28 +131,31 @@ fit, value and migration decisions; investors need growth, business model and mo
 general/comprehensive integrates these. Base these conclusions on supplied evidence.
 """
 
-COLLECTOR = """Plan valuable public searches within search_policy's per-Run limits:
-quick allows one query per product/direction, standard two, deep three, at most 80 total.
+COLLECTOR = """Design public search queries within search_policy's per-Run limits:
+quick allows one query per product/direction, standard three, deep five, at most 120 total.
 Cover EVERY requested competitor × product/pricing/review before extra subqueries.
-Use distinct subtopics for extra slots, such as integrations/limitations, enterprise
-billing/quotas, or user complaints/experiences; do not repeat wording variants.
-Include identity/positioning in product queries rather than extra disambiguation searches.
-Market is optional only when allowed by search_policy and relevant to the user's goal;
-quick mode never adds market. Follow max_per_product_direction and remaining search slots.
-Already attempted slots cannot be searched again, including empty/failed attempts
-and reviewer repairs. Reuse evidence and acknowledge gaps instead. Use competitor_name
-to label each query. Disambiguate each entity using ONLY
-the user's scope, product category and scenario, distinguishing namesakes and related
-products from the same vendor. Never assume a fixed product, industry or official domain.
-Product queries prioritize
-official features/documentation; pricing queries prioritize current official plans/billing,
-without excluding undated living pricing pages. Review queries seek attributable individual
-user feedback and recent reviews; market queries seek recent dated news. Use the supplied
-as_of date and after:YYYY-MM-DD for recency, never invent publication dates. Use site: only
-for an official domain independently verified in the supplied context; unknown domains
-must remain unknown. Queries are at most 128 Unicode characters. Use public accessible
-sources; no fabricated URLs. Repair requests should target missing evidence, not repeat
-irrelevant broad searches. Return only compact searches, no research conclusions.
+Design each extra query to target a distinct section of the report's analysis rather than
+repeating wording variants of the same subtopic: positioning / value proposition / target
+users, features / UX / integrations / limitations, pricing plans / billing / business model,
+user reviews / pain points / feature requests, market landscape / trends / competitors.
+Coverage comes from query diversity, not a large per-query result count, so prefer specific
+report-driven terms over generic ones. Include identity/positioning in product queries
+rather than extra disambiguation searches. Market is optional only when allowed by
+search_policy and relevant to the user's goal; quick mode never adds market. Follow
+max_per_product_direction and remaining search slots. Already attempted slots cannot be
+searched again, including empty/failed attempts and reviewer repairs. Reuse evidence and
+acknowledge gaps instead. Use competitor_name to label each query. Disambiguate each entity
+using ONLY the user's scope, product category and scenario, distinguishing namesakes and
+related products from the same vendor. Never assume a fixed product, industry or official
+domain. Product queries prioritize official features/documentation; pricing queries
+prioritize current official plans/billing, without excluding undated living pricing pages.
+Review queries seek attributable individual user feedback and recent reviews; market queries
+seek recent dated news. Use the supplied as_of date and after:YYYY-MM-DD for recency, never
+invent publication dates. Use site: only for an official domain independently verified in
+the supplied context; unknown domains must remain unknown. Queries are at most 128 Unicode
+characters. Use public accessible sources; no fabricated URLs. Repair requests should target
+missing evidence, not repeat irrelevant broad searches. Return only compact searches, no
+research conclusions.
 """
 
 NORMALIZER = """Map requested product identities to supplied evidence only. Do not add

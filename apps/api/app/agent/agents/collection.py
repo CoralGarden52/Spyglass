@@ -245,7 +245,7 @@ class CollectionNodes:
                 try:
                     pages = await self.c.tool(
                         "deepseek_search",
-                        {"query": task.query, "count": 20, "need_content": True},
+                        {"query": task.query, "count": 3, "need_content": True},
                         scenario["id"],
                         idempotency_key=search_direction_key(task),
                     )

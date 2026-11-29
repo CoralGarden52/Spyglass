@@ -13,8 +13,8 @@ CORE_CATEGORIES: tuple[Literal["product", "pricing", "review"], ...] = (
     "pricing",
     "review",
 )
-MAX_SEARCHES = 80
-SEARCHES_PER_DIRECTION = {"quick": 1, "standard": 2, "deep": 3}
+MAX_SEARCHES = 120
+SEARCHES_PER_DIRECTION = {"quick": 1, "standard": 3, "deep": 5}
 
 
 def search_direction_key(task: SearchTask) -> str:
@@ -63,11 +63,34 @@ def default_query(
         terms["review"] = "user reviews feedback"
         terms["market"] = "market competitors news"
     if search_index:
+        # Report-content search terms: each slot covers a distinct section of the
+        # report (positioning, features/UX, pricing/business model, reviews/needs,
+        # market landscape). Count stays small; coverage comes from term diversity.
         variants = {
-            "product": ("integrations API limitations", "release notes technical documentation"),
-            "pricing": ("enterprise pricing usage limits", "billing overages regional pricing"),
-            "review": ("user complaints reliability support", "user experiences pros cons"),
-            "market": ("market positioning competitors", "industry partnerships news"),
+            "product": (
+                "integrations API limitations",
+                "release notes technical documentation",
+                "target users value proposition positioning",
+                "user experience usability comparisons",
+            ),
+            "pricing": (
+                "enterprise pricing usage limits",
+                "billing overages regional pricing",
+                "free tier pricing plans comparison",
+                "business model monetization revenue",
+            ),
+            "review": (
+                "user complaints reliability support",
+                "user experiences pros cons",
+                "user reviews ratings G2 Capterra",
+                "pain points feature requests needs",
+            ),
+            "market": (
+                "market positioning competitors",
+                "industry partnerships news",
+                "market size share industry trends",
+                "competitive landscape major players",
+            ),
         }
         term = variants[category][search_index - 1]
         if brief is None and category in {"review", "market"}:

@@ -188,7 +188,7 @@ def test_unverified_site_domain_is_not_used_and_large_plan_is_bounded() -> None:
     large = coverage_searches(
         [f"Brand{i}" for i in range(10)], None, "deep", "general_analysis", date(2026, 10, 21)
     )
-    assert len(large) == 80
+    assert len(large) == 120
 
 
 async def test_low_relevance_summaries_do_not_trigger_paid_rewrites() -> None:
@@ -247,7 +247,7 @@ def test_model_review_query_keeps_entity_context_and_bounded_recent_date() -> No
 
 
 @pytest.mark.parametrize(
-    "mode,expected,limit", [("quick", 6, 1), ("standard", 16, 2), ("deep", 24, 3)]
+    "mode,expected,limit", [("quick", 6, 1), ("standard", 24, 3), ("deep", 40, 5)]
 )
 def test_query_variants_share_bounded_product_direction_slots(mode, expected, limit) -> None:
     from collections import Counter
@@ -315,11 +315,11 @@ async def test_collector_reentry_reuses_attempts_even_without_usable_results(out
         else:
             with pytest.raises(ProviderError, match="^collection_unavailable$"):
                 await CollectionNodes(context).collector(state)
-    assert len(queries) == 9
+    assert len(queries) == 15
     assert planning_calls == 1
 
 
-@pytest.mark.parametrize("mode,limit", [("quick", 1), ("standard", 2), ("deep", 3)])
+@pytest.mark.parametrize("mode,limit", [("quick", 1), ("standard", 3), ("deep", 5)])
 def test_fallback_subqueries_are_distinct_and_slot_keys_survive_replanning(mode, limit):
     from app.agent.agents.queries import coverage_searches, search_direction_key
 
@@ -341,13 +341,13 @@ def test_search_plan_contract_and_total_budget_reject_unbounded_expansion():
     from app.agent.agents.queries import coverage_searches
 
     task = {"query": "Alpha product", "category": "product"}
-    assert len(CollectionPlan(searches=[task] * 80).searches) == 80
+    assert len(CollectionPlan(searches=[task] * 120).searches) == 120
     with pytest.raises(ValidationError):
-        CollectionPlan(searches=[task] * 81)
+        CollectionPlan(searches=[task] * 121)
     tasks = coverage_searches(
         [f"Brand{i}" for i in range(100)], None, "deep", "general_analysis", date(2026, 11, 28)
     )
-    assert len(tasks) == 80
+    assert len(tasks) == 120
 
 
 def test_optional_market_queries_cannot_shift_the_runs_allowed_slot_window():
@@ -367,6 +367,6 @@ def test_optional_market_queries_cannot_shift_the_runs_allowed_slot_window():
     keys = set()
     for plan in plans:
         tasks = coverage_searches(names, plan, "deep", "general_analysis", date(2026, 11, 28))
-        assert len(tasks) <= 80
+        assert len(tasks) <= 120
         keys.update(search_direction_key(task) for task in tasks)
-    assert len(keys) == 80
+    assert len(keys) == 120
