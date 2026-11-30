@@ -111,18 +111,20 @@ export function AppShell() {
             <Shapes size={18} />
             <strong>{pageTitle}</strong>
           </div>
-          <div className="topbar-actions">
-            <Link
-              to="/"
-              className="soft-button"
-              onClick={() =>
-                document.querySelector<HTMLTextAreaElement>('#research-input')?.focus()
-              }
-            >
-              <Plus size={17} />
-              新建调研
-            </Link>
-          </div>
+          {location.pathname !== '/' && (
+            <div className="topbar-actions">
+              <Link
+                to="/"
+                className="soft-button"
+                onClick={() =>
+                  document.querySelector<HTMLTextAreaElement>('#research-input')?.focus()
+                }
+              >
+                <Plus size={17} />
+                新建调研
+              </Link>
+            </div>
+          )}
         </header>
         <Suspense fallback={<ContentPlaceholder page />}>
           <Outlet context={{ openNavigation: () => setMenuOpen(true) }} />

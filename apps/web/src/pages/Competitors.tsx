@@ -24,6 +24,7 @@ import { EvidenceDialog } from '../features/reports/ProjectReports';
 import { StructuredAnalysis } from '../features/reports/StructuredAnalysis';
 import { CompetitorEditor } from '../features/workspace/CompetitorEditor';
 import { CoreFindings } from '../features/workspace/CompetitorOverview';
+import { CompetitorInsights } from '../features/workspace/CompetitorInsights';
 import { competitorInput } from '../features/workspace/competitorInput';
 import {
   CenterHeading,
@@ -167,7 +168,10 @@ function CompetitorDetails({ id }: { id: string }) {
     retry: false,
     refetchInterval: ({ state }) => {
       const current = state.data?.data;
-      if (!current || current.overview.autofill_status === 'failed') return false;
+      if (!current) return false;
+      if (current.overview.insights_status === 'running') return 2000;
+      if (!current.overview.insights && !current.overview.insights_status) return 5000;
+      if (current.overview.autofill_status === 'failed') return false;
       if (
         current.overview.autofill_status === 'running' ||
         (!current.overview.findings.length && current.overview.sources.length)
@@ -235,7 +239,6 @@ function CompetitorDetails({ id }: { id: string }) {
   const section = item.sections.find(
     (value) => value.skill_id === (tab === 'technical' ? 'product_capability' : tab),
   );
-  const swot = item.sections.find((value) => value.skill_id === 'swot_analysis');
   return (
     <section className="competitor-detail" aria-label={`${item.name}档案`}>
       <div className="center-panel competitor-profile-heading">
@@ -361,16 +364,7 @@ function CompetitorDetails({ id }: { id: string }) {
               </button>
             </div>
           </div>
-          {swot && (
-            <div className="center-panel">
-              <h3>优势与风险</h3>
-              <ul className="profile-findings">
-                {swot.claims.slice(0, 6).map((claim) => (
-                  <li key={claim.id}>{claim.statement}</li>
-                ))}
-              </ul>
-            </div>
-          )}
+          <CompetitorInsights item={item} />
         </>
       ) : tab === 'sources' ? (
         <div className="center-panel">

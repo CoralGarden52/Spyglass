@@ -152,7 +152,9 @@ class CompetitorRepository:
                 report_id = report[0].id
                 for section in ReportDraft.model_validate(report[1].content_json).sections:
                     claims = [c for c in section.claims if set(c.evidence_ids) & set(refs)]
-                    analysis = attributed_analysis(section.analysis, {str(ref) for ref in refs})
+                    analysis = attributed_analysis(
+                        section.analysis, {str(ref) for ref in refs}, record.name
+                    )
                     if claims or analysis:
                         sections.append(
                             section.model_copy(update={"claims": claims, "analysis": analysis})

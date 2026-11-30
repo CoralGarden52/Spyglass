@@ -6,9 +6,9 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
-from app.agent.agents.queries import search_direction_key
+from app.agent.agents.queries import gap_search_key, search_direction_key
 from app.agent.runtime.context import NodeContext
-from app.agent.runtime.contracts import SearchTask
+from app.agent.runtime.contracts import EvidenceGap, SearchTask
 from app.application.auth import AuthService
 from app.application.run_preparation import RunPreparation, RunRequest
 from app.infrastructure.database.events import ToolCall
@@ -23,9 +23,9 @@ pytestmark = pytest.mark.integration
 
 
 @pytest.mark.parametrize("outcome", ["completed", "empty", "failed"])
-@pytest.mark.parametrize("search_index", [0, 1, 2])
-def test_direction_is_reserved_before_call_and_survives_new_contexts(
-    api_client: TestClient, outcome: str, search_index: int
+@pytest.mark.parametrize("search_index", [0, 1, 2, None])
+def test_search_is_reserved_before_call_and_survives_new_contexts(
+    api_client: TestClient, outcome: str, search_index: int | None
 ) -> None:
     register(api_client)
     thread_id = thread(api_client)
@@ -57,9 +57,12 @@ def test_direction_is_reserved_before_call_and_survives_new_contexts(
             query="Alpha official pricing",
             category="pricing",
             competitor_name="Alpha",
-            search_index=search_index,
+            search_index=search_index if search_index is not None else 0,
         )
-        key = search_direction_key(task)
+        gap = EvidenceGap(
+            competitor_name="Alpha", category="pricing", missing_information="implementation fee"
+        )
+        key = gap_search_key(gap) if search_index is None else search_direction_key(task)
         assert (
             len(
                 {
@@ -72,7 +75,12 @@ def test_direction_is_reserved_before_call_and_survives_new_contexts(
         same_direction = task.model_copy(
             update={"query": "Alpha enterprise plans and quotas", "competitor_name": " ALPHA "}
         )
-        assert search_direction_key(same_direction) == key
+        assert search_direction_key(same_direction) == search_direction_key(task)
+        assert gap_search_key(
+            gap.model_copy(
+                update={"competitor_name": " ALPHA ", "missing_information": "Implementation  fee"}
+            )
+        ) == gap_search_key(gap)
 
         async def invoke(run_store, query):
             # Recreate the context, as happens on a later graph invocation.

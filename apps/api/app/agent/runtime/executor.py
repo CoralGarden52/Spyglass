@@ -93,6 +93,7 @@ class ResearchRunner:
             "status": "running",
             "repair_changed": False,
             "writer_error": None,
+            "writer_feedback": [],
             "assistant_reply": None,
         }
         failure = None

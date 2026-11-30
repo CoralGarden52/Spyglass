@@ -5,11 +5,12 @@ from typing import Any
 from urllib.parse import urldefrag
 from uuid import UUID, uuid5
 
+from app.agent.agents.gap_searches import plan_gap_searches
 from app.agent.agents.prompts import COLLECTOR, NORMALIZER, PLANNER, PROMPT_VERSION
 from app.agent.agents.queries import (
-    MAX_SEARCHES,
     SEARCHES_PER_DIRECTION,
     coverage_searches,
+    search_budget,
     search_direction_key,
 )
 from app.agent.runtime.context import NodeContext
@@ -126,10 +127,10 @@ class CollectionNodes:
         mode = (plan.get("request") or {}).get("mode", "standard")
         raw_brief = (plan.get("request") or {}).get("research_brief")
         brief = ResearchBrief.model_validate(raw_brief) if raw_brief is not None else None
-        attempted = {call.idempotency_key for call in await self.c.store.rows(ToolCall)}
-        budget_left = max(
-            0, MAX_SEARCHES - sum(key.startswith("search-direction:") for key in attempted)
-        )
+        calls = await self.c.store.rows(ToolCall)
+        attempted = {call.idempotency_key for call in calls}
+        policy = search_budget(mode, attempted)
+        budget_left = min(policy["remaining_search_budget"], policy["remaining_initial_searches"])
         saved_pages = await self.c.store.collection_pages()
         fetched = {
             page["fetch_url"]: [{"url": page["url"], "text": page["excerpt"]}]
@@ -187,67 +188,69 @@ class CollectionNodes:
         for page in saved_pages:
             if page["origin"] in {"search_summary", "search_snippet"}:
                 await enrich(page, page["category"])
-        remaining = [
-            task
-            for task in coverage_searches(
-                plan["competitor_names"], None, mode, scenario["id"], as_of, brief=brief
-            )
-            if search_direction_key(task) not in attempted
-        ][:budget_left]
-        if not remaining:
-            evidence = await self.c.store.evidence()
-            if not evidence:
-                raise ProviderError("collection_unavailable")
-            await self.ingest_evidence(evidence)
-            return {"evidence_ids": [e["id"] for e in evidence]}
-        try:
-            raw = await self.c.call(
-                "collector",
-                COLLECTOR + scenario["instructions"],
-                {
-                    "plan": plan,
-                    "repair": previous.get("issues", []),
-                    "as_of_utc": as_of.isoformat(),
-                    "search_policy": {
-                        "max_per_product_direction": SEARCHES_PER_DIRECTION[mode],
-                        "max_total_searches": MAX_SEARCHES,
-                        "remaining_search_budget": budget_left,
-                        "retry_empty_results": False,
-                        "remaining_core_directions": [
-                            {
-                                "competitor_name": t.competitor_name,
-                                "category": t.category,
-                                "search_index": t.search_index,
-                            }
-                            for t in remaining
-                        ],
-                        "allow_market": mode != "quick",
+        if previous.get("issues"):
+            searches = await plan_gap_searches(self.c, plan, previous, calls)
+        else:
+            remaining = [
+                task
+                for task in coverage_searches(
+                    plan["competitor_names"], None, mode, scenario["id"], as_of, brief=brief
+                )[: policy["max_initial_searches"]]
+                if search_direction_key(task) not in attempted
+            ][:budget_left]
+            if not remaining:
+                evidence = await self.c.store.evidence()
+                if not evidence:
+                    raise ProviderError("collection_unavailable")
+                await self.ingest_evidence(evidence)
+                return {"evidence_ids": [e["id"] for e in evidence]}
+            try:
+                raw = await self.c.call(
+                    "collector",
+                    COLLECTOR + scenario["instructions"],
+                    {
+                        "plan": plan,
+                        "repair": [],
+                        "as_of_utc": as_of.isoformat(),
+                        "search_policy": {
+                            **policy,
+                            "max_per_product_direction": SEARCHES_PER_DIRECTION[mode],
+                            "retry_empty_results": False,
+                            "remaining_core_directions": [
+                                {
+                                    "competitor_name": t.competitor_name,
+                                    "category": t.category,
+                                    "search_index": t.search_index,
+                                }
+                                for t in remaining
+                            ],
+                            "allow_market": mode != "quick",
+                        },
                     },
-                },
-                CollectionPlan,
-                version="collector-evidence-s1-" + PROMPT_VERSION,
-            )
-            collection = CollectionPlan.model_validate(raw)
-        except ProviderError:
-            # Query planning is optional; trusted scope still allows bounded real searches.
-            collection = None
-        searches = [
-            task
-            for task in coverage_searches(
-                plan["competitor_names"], collection, mode, scenario["id"], as_of, brief=brief
-            )
-            if search_direction_key(task) not in attempted
-        ][:budget_left]
+                    CollectionPlan,
+                    version="collector-evidence-s1-" + PROMPT_VERSION,
+                )
+                collection = CollectionPlan.model_validate(raw)
+            except ProviderError:
+                # Query planning is optional; trusted scope still allows bounded real searches.
+                collection = None
+            searches = [
+                (task, search_direction_key(task))
+                for task in coverage_searches(
+                    plan["competitor_names"], collection, mode, scenario["id"], as_of, brief=brief
+                )[: policy["max_initial_searches"]]
+                if search_direction_key(task) not in attempted
+            ][:budget_left]
         gate = asyncio.Semaphore(3)
 
-        async def collect(task: SearchTask) -> None:
+        async def collect(task: SearchTask, key: str) -> None:
             async with gate:
                 try:
                     pages = await self.c.tool(
                         "deepseek_search",
                         {"query": task.query, "count": 3, "need_content": True},
                         scenario["id"],
-                        idempotency_key=search_direction_key(task),
+                        idempotency_key=key,
                     )
                 except ProviderError:
                     return
@@ -269,7 +272,7 @@ class CollectionNodes:
                 for summary in summaries:
                     await enrich(summary, task.category)
 
-        await asyncio.gather(*(collect(task) for task in searches))
+        await asyncio.gather(*(collect(task, key) for task, key in searches))
         evidence = await self.c.store.evidence()
         if not evidence:
             raise ProviderError("collection_unavailable")

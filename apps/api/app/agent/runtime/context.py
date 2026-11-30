@@ -12,7 +12,11 @@ from pydantic import ValidationError as ModelValidationError
 from app.agent.agents.prompts import BRIEF_POLICY, WRITING_STYLE
 from app.agent.hooks import ACTIVE_NODE, HookPoint, HookRegistry, payload_summary
 from app.agent.runtime.contracts import ModelInput, ModelProvider, Role
-from app.agent.runtime.evidence_context import evidence_context
+from app.agent.runtime.evidence_context import (
+    EvidenceContextBudgetError,
+    evidence_context,
+    review_reference_queries,
+)
 from app.agent.runtime.model_stream import generate_streamed
 from app.agent.skills.contracts import SCHEMAS
 from app.agent.tools.registry import ToolRegistry
@@ -78,12 +82,20 @@ class NodeContext:
             context = {**context, "research_brief": self.research_brief}
             instructions += "\n" + BRIEF_POLICY
         if isinstance(context.get("untrusted_evidence"), list):
-            context = {
-                **context,
-                "untrusted_evidence": evidence_context(
-                    context["untrusted_evidence"], role, query=self._evidence_query(role, context)
-                ),
-            }
+            try:
+                context = {
+                    **context,
+                    "untrusted_evidence": evidence_context(
+                        context["untrusted_evidence"],
+                        role,
+                        query=self._evidence_query(role, context),
+                        reference_queries=review_reference_queries(context["report"])
+                        if role == "reviewer" and isinstance(context.get("report"), dict)
+                        else None,
+                    ),
+                }
+            except EvidenceContextBudgetError as exc:
+                raise ProviderError(str(exc)) from exc
         document = schema.model_json_schema() if isinstance(schema, type) else schema
         started = datetime.now(UTC)
         call_id = uuid4()
@@ -91,9 +103,7 @@ class NodeContext:
             "output_schema": document.get("title"),
             "context_fields": list(context),
             "item_counts": {
-                key: len(value)
-                for key, value in context.items()
-                if isinstance(value, (list, dict))
+                key: len(value) for key, value in context.items() if isinstance(value, (list, dict))
             },
         }
         call = ModelInput(
@@ -210,6 +220,12 @@ class NodeContext:
         parts.extend(names)
         parts.extend(brief.get(key, "") for key in ("subject", "domain", "extra"))
         parts.extend(brief.get("dimensions", []))
+        repair = context.get("repair_issues", context.get("repair")) or []
+        issues = repair.get("issues", []) if isinstance(repair, dict) else repair
+        for issue in issues:
+            gap = issue.get("search_gap")
+            if gap is not None:
+                parts.extend([gap["competitor_name"], gap["missing_information"]])
         return " ".join(dict.fromkeys(part.strip() for part in parts if part.strip()))
 
     async def tool(

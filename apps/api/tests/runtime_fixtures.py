@@ -13,6 +13,34 @@ QUOTE = "Alpha is fast and easy but expensive."
 SECOND_QUOTE = "Another user says Alpha is reliable."
 
 
+def decision_frame(names: list[str], ref: str, scope: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "research_question": "Which workflow should the team validate before product investment?",
+        "comparison_basis": "Compare the same synthetic collaboration task and monthly plan.",
+        "competitor_selection": [
+            {
+                "competitor_name": name,
+                "relationship": "focal"
+                if scope["scope_type"] == "product" and name == scope["subject"]
+                else "direct",
+                "rationale": "Controlled source covers this product's shared user task",
+                "evidence_ids": [ref],
+            }
+            for name in names
+        ],
+        "scenario_decisions": [
+            {
+                "scenario": "Validate shared editing",
+                "target_user": "Small development teams",
+                "preferred_products": names[:1],
+                "rationale": "Controlled workflow evidence supports testing this option",
+                "tradeoff": "Postpone advanced deployment until the pilot completes",
+                "evidence_ids": [ref],
+            }
+        ],
+    }
+
+
 def report_synthesis(ref: str | None) -> dict[str, Any]:
     if ref is None:
         return {"executive_summary": None, "key_findings": [], "actions": []}
@@ -40,6 +68,10 @@ def report_synthesis(ref: str | None) -> dict[str, Any]:
                 "success_metric": metric,
                 "tradeoff": tradeoff,
                 "evidence_ids": [ref],
+                "owner_role": "Product manager",
+                "time_horizon": "Proposed discovery stage",
+                "validation_plan": "Pilot one real task; proceed only if it can be completed "
+                "without a blocking workflow defect, otherwise revise the hypothesis",
             }
             for priority, problem, action, impact, metric, tradeoff in [
                 (
@@ -164,6 +196,26 @@ class ControlledModel:
         self.peak_analysts = 0
 
     async def generate(self, call: ModelInput) -> ModelReply:
+        if call.output_schema.get("title") == "EvidenceRouting":
+            checks = []
+            for index, issue in enumerate(call.context["issues"]):
+                if issue["target"] != "collector" or issue.get("search_gap") is not None:
+                    continue
+                source = call.context["untrusted_evidence"][0]
+                checks.append(
+                    {
+                        "gap": {
+                            "competitor_name": "Alpha",
+                            "category": "product",
+                            "missing_information": "basic and advanced capability",
+                        },
+                        "skill_id": issue["skill_id"],
+                        "availability": "available",
+                        "support": [{"evidence_id": source["id"], "quote": source["excerpt"][:80]}],
+                        "issue_indexes": [index],
+                    }
+                )
+            return ModelReply(data={"checks": checks}, model="controlled-test-provider", usage=None)
         role = call.role
         key = call.context.get("skill_id", role)
         self.calls[key] += 1
@@ -365,6 +417,11 @@ class ControlledModel:
                     for key in call.context["artifacts"]
                 ],
             }
+            scope = call.context["request"].get("research_brief")
+            if scope and detail:
+                data["decision_frame"] = decision_frame(
+                    call.context["competitor_names"], detail["id"], scope
+                )
         else:
             issue = self.repair_target and (self.calls["reviewer"] == 1 or self.always_fail)
             data = {

@@ -26,6 +26,7 @@ from app.infrastructure.knowledge_store import KnowledgeStore
 from app.infrastructure.providers.chat import ChatProvider
 from app.infrastructure.providers.embeddings import EmbeddingProvider
 from app.infrastructure.resources import Resources
+from app.infrastructure.search_admission import RedisSearchAdmission
 
 
 def create_app(settings: Settings | None = None, *, hooks: HookRegistry | None = None) -> FastAPI:
@@ -68,7 +69,16 @@ def create_app(settings: Settings | None = None, *, hooks: HookRegistry | None =
                 resources,
                 config,
                 provider,
-                ToolRegistry(client, config, knowledge),
+                ToolRegistry(
+                    client,
+                    config,
+                    knowledge,
+                    search_admission=RedisSearchAdmission(
+                        resources.redis,
+                        config.rate_limit_namespace,
+                        config.deepseek3_api_key.get_secret_value(),
+                    ),
+                ),
                 hooks=application.state.hooks,
             ),
             config.local_run_capacity,

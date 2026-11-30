@@ -75,7 +75,9 @@ class Source(RunEntity):
     permission_note: Mapped[str] = mapped_column(Text)
     __table_args__ = (
         *run_constraints(),
-        UniqueConstraint("tenant_id", "run_id", "content_hash", name="uq_source_run_content"),
+        UniqueConstraint(
+            "tenant_id", "run_id", "origin_type", "content_hash", name="uq_source_run_content"
+        ),
     )
 
 

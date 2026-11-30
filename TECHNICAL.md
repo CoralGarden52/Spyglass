@@ -14,10 +14,10 @@
 
 ### 商业研究写作治理（2026-11-26）
 
-- 角色提示词升级为 `business-research-comparison-v11`，`NodeContext.call` 为所有角色统一注入 `WRITING_STYLE`。充分证据直接陈述，商业推断说明机制，预测给出假设与时间；具体数据缺口/冲突在相关节说明一次。
+- 角色提示词当前为 `business-research-decision-framework-v27`，`NodeContext.call` 为所有角色统一注入 `WRITING_STYLE`。充分证据直接陈述，商业推断说明机制，预测给出假设与时间；具体检索缺口仅保留在内部 limitations、证据状态与 Reviewer issues，正文不描述检索或 Skill 过程；具体来源冲突按版本、日期和适用条件解释。
 - 13 项 Skill 升为 0.5.0，工具、依赖、搜索配额不变。`limitations` 保留为具体缺口/冲突数组；`sampling_bias` 取消至少一项的要求，允许 []。Finding.statement 的 Schema 描述强调结论、依据和商业影响。历史快照的 Schema 和正文继续冻结，新版本使用新 Schema。
 - Analyst 提供结构化比较事实，Writer 负责标题、章节映射和有来源的解释性正文；Writer 同时读取分析产物与本次检索证据，补充差异原因、使用场景和商业影响。每节 `narrative` 保存段落及 Evidence ID，旧报告缺省为空列表；页面、文档和 PDF 同时展示精简比较表与正文。报告构建取消固定免责声明；Reviewer 以准确性、来源、深度、清晰度、完整性和商业价值评判，审查问题存 QualityReview，不再复制为报告通用说明。
-- 页面、文档初始化和 PDF 不生成通用研究限制章节、警告框或逐条“有来源/待验证”标签。保留具体数据说明、业务风险、样本口径、引用、状态及可打开的审查记录。详细规则与示例见 `docs/WRITING_STYLE_GOVERNANCE.zh-CN.md`。
+- 页面、文档初始化和 PDF 不复制章节 limitations，不生成研究缺口说明、警告框或逐条“有来源/待验证”标签。insufficient_evidence 条目在比较表投影为“—”，原始 statement 和状态保留用于审查；不再作为单列正文或套餐明细展示。空章节不追加“本节未检索到相关资料”。保留业务风险、样本口径、引用、状态及可打开的审查记录，人工保存正文继续优先读取。详细规则与示例见 `docs/WRITING_STYLE_GOVERNANCE.zh-CN.md`。
 
 ### 多竞品比较与引用（2026-11-26）
 
@@ -53,7 +53,7 @@
 | HTTP            | FastAPI + Pydantic v2                                          | 认证、租户、业务 API、SSE                    |
 | Agent           | LangGraph Python                                               | Agent Graph、Checkpoint、状态和中断          |
 | DB              | PostgreSQL + pgvector、SQLAlchemy 2、Alembic                   | 业务数据与向量；迁移显式管理                 |
-| Redis           | Redis                                                          | 缓存/限流；后续可接可靠队列和事件传输        |
+| Redis           | Redis                                                          | 认证/全局搜索限流、运行事件通知；可靠队列尚未接入 |
 | AI Provider     | DeepSeek API，经自有适配层                                     | 接口隔离、可替换、记录模型版本               |
 | Search Provider | DeepSeek Search API，经 Tool 适配层                            | 搜索结果规范化、去重、来源记录               |
 | 测试            | pytest、Vitest、React Testing Library、Playwright              | 单元、集成与端到端                           |
@@ -75,7 +75,7 @@ flowchart TB
   App --> DB[(PostgreSQL: business + pgvector)]
   Exec --> Events[Persistent Run Events]
   Events -->|replay + live| API
-  API --> Redis[(Redis cache / rate limit)]
+  API --> Redis[(Redis admission / event wakeups)]
 ```
 
 ### 1.1 责任分层
@@ -260,6 +260,18 @@ class ResearchState(TypedDict):
 
 `ReviewResult` 必须包含 `passed`、`issues[{type,severity,target,claim_id?,evidence_id?,description,repair_request}]`、`next_target`、`review_count` 和 `status`。类型至少有 `missing_evidence`、`unsupported_claim`、`contradiction`、`schema_error`、`outdated_source`。返回 Collector/Analyst/Writer 时按目标增量返工；记录修复前后的 Evidence/Claim 差异。有限重试后进入 `needs_review` 而非宣称完成。测试需要人工提供可复现的缺证据 fixture，验证真正改变产物。
 
+报告证据缺口使用可选 `Issue.search_gap={competitor_name,category,missing_information}` 结构化交接；category 为 product/pricing/review/market，产品名必须属于用户确认范围。缺少具体事实或来源过期且仍有补检预算时才交给 Collector；已有有效来源的引用映射错误仍由 Analyst/Writer 修复，旧 Review 不含该字段时兼容原有证据复用。
+
+Reviewer 在选择 `next_target` 前执行一次独立的 `EvidenceRouting` 核对：读取当前 Run 全部有效证据（含报告未引用的来源）、确认范围、必选章节、比较表和审查问题，区分 `available`、`missing`、`not_public`。即使原审查误派 Analyst/Writer、漏报问题或章节自报 complete，也核对必选内容。已有资料须返回真实 Evidence UUID 和逐字原文，由运行时校验来源、产品归属及原文包含关系，再交给 Analyst 采用；确缺事实则补齐具体 `search_gap`，有剩余额度且未尝试过时改派 Collector。来源明确不公开、已检索或额度耗尽不再触发搜索；未解决缺口仍保留于内部问题，不能因改派 Analyst 而丢失。格式、重复正文等 Writer 问题保持原路由。核对使用 `reviewer-evidence-routing-` Prompt 版本并记录真实模型调用，核对失败不能视为审查通过；这一步会增加一次 Reviewer 模型调用，不改数据库、公开 API 或 Redis 准入协议。
+
+只有经证据核对确认为 `missing` 且被纳入剩余预算的缺口才能进入 Collector；未确认的 Collector 问题改交 Analyst。分析产物带 `schema_error`、`model_invalid_json` 或 `model_output_truncated` 标记时先修复产物，不将其缺失的结构化字段当作证据缺口花费搜索额度。证据核对失败时保留稳定错误码与未解决问题，并移除尚未确认的 Collector 路由，避免进入不执行查询的空补检循环。
+
+2026-11-29 路由修复验证：`uv run --frozen pytest -m 'not integration' -q --tb=short` 为 658 passed、172 deselected；缺口补检、运行返工回归、Redis 执行三个集成测试文件为 31 passed，覆盖误派 Analyst/Writer、Reviewer 漏报、未引用的已有证据、无结果/假通过、真实 Redis 准入、新证据在对应章节引用及报告版本变化；Ruff 检查、相关八个 Python 文件格式检查与 mypy（116 个源文件）通过。全量检查中一次旧 PDF 引用计数用例失败，单独复跑及最终完整重跑通过，未修改 PDF 业务代码或该断言。真实快速档请求 `2a2417ba-12ac-4a2b-b973-8b58857d5b35` 耗时 183.5 秒，执行九次首轮搜索与一次补检，生成报告 v4；该补检返回六条证据均因 `low_or_unknown_relevance` 被拒绝，未新增有效证据，最终仍为 `needs_review`。实测后补充 Schema 错误优先修复与核对失败路由保护，并完成上述最终回归；本地 API 已重建，API 与 Web 代理的 readiness 均返回 200。
+
+首轮保留快速/标准/深度每产品每基础方向 1/3/5 个查询。每 Run 额外预留 1/3/5 个报告缺口查询，首轮与补检合计最多 120 次；首轮槽位窗口先固定再过滤历史尝试，不能通过重规划绕开保留额度。Reviewer 同时取得实际查询历史、调用状态与剩余预算。Collector 用独立 GapCollectionPlan 回显 gap_id，结合旧证据为缺失事实生成新词；未知缺口、范围外产品、未经验证的 site:、重复查询和超长查询不执行，也不退回通用模板补位。
+
+补检幂等键为 `search-gap:` 加产品、方向、缺失事实规范化后的摘要，与首轮 `search-direction:` 槽位分开。ToolCall 在请求前原子占位，同一缺口更换查询措辞或节点恢复不能重复付费，空结果和失败同样消耗机会；预算按两种键的实际记录合计。新来源复用既有 Source/Evidence 保存及质量过滤，再沿原 Graph 的 Normalizer → Analyst → Writer → Reviewer 路由更新带引用的章节与报告版本。返工缺口关键词参与上下文证据排序与片段提取，减少新证据被长正文裁掉的情况；报告内容摘要仍要求实际变化，未取得所缺事实不算修复成功。
+
 ### 5.4 Human-in-the-loop / 范围变化
 
 应用层保存 ScopeChange/ApprovalRequest；Graph 在明确定义的检查点通过 `interrupt`/`Command(resume=...)` 协调恢复。节点重进时副作用工具须具备幂等保护。MVP 只保证阶段边界应用范围变更，不承诺任意时刻无损修改运行中节点。用户编辑报告需写入新版本，不得直接覆盖模型正在写的内容。
@@ -304,7 +316,9 @@ class ResearchState(TypedDict):
 
 ## 7. 数据库设计（迁移必须落实）
 
-当前迁移 head：`0010_knowledge_chunks`（前驱 `0009_competitor_overview`）。S2a 新增租户级 `knowledge_chunks`，不继承 RunEntity、不含 run_id；字段为 id、tenant_id、chunk_index、chunk_text、search_text（TSVECTOR）、embedding（可空 vector(1024)）、source_kind、source_ref_json、content_hash、created_at。tenant_id 外键及索引、`(tenant_id, content_hash)` 唯一约束、search_text GIN、embedding HNSW cosine 索引由迁移管理。
+当前迁移 head：`0011_source_origin_dedup`（前驱 `0010_knowledge_chunks`）。0011 将 `sources.uq_source_run_content` 改为 `(tenant_id, run_id, origin_type, content_hash)`，与摘要、搜索正文、独立网页抓取的来源 ID 区分保持一致；相同网页文本不再跨来源类型被忽略，从而避免后续 Evidence 引用不存在的 Source。保留历史来源 ID、内容哈希及证据引用；同来源类型重复写入仍幂等。已存在跨类型相同文本时，降回 0010 将由旧唯一约束拒绝，不删除或合并证据。
+
+0010 新增租户级 `knowledge_chunks`，不继承 RunEntity、不含 run_id；字段为 id、tenant_id、chunk_index、chunk_text、search_text（TSVECTOR）、embedding（可空 vector(1024)）、source_kind、source_ref_json、content_hash、created_at。tenant_id 外键及索引、`(tenant_id, content_hash)` 唯一约束、search_text GIN、embedding HNSW cosine 索引由迁移管理。
 
 `KnowledgeStore.ingest(tenant_id, ...)` 使用 800 字符、100 字符重叠的边界优先切块与既有 digest；事务内先执行 ON CONFLICT DO NOTHING RETURNING，只批量向量化实际插入块，所有向量更新带 tenant_id。重复摄入保留首次来源引用；已配置 provider 的调用失败则事务回滚，不把错误转换成假向量。`EmbeddingProvider` 使用 httpx 流式有界读取、每请求 30 秒超时、每批 32 条、单文本最多 8192 字符，校验数量、索引、有限数值和配置维度。Settings 允许 16..8192 维；当前仓库仅支持 1024，启用其他维度明确报配置不匹配，须先迁移表与索引。
 
@@ -347,6 +361,8 @@ MVP 至少建立：
 - 文件数据存储可先使用经目录隔离的本地卷和 `assets` 元数据；业务层通过 Storage Port 使用，未来换 OSS/S3。文件下载与访问需鉴权，不能直接公开原始绝对路径。
 
 ## 8. Run 与 SSE 协议
+
+会话建立 SSE 前先读取持久事件并设置游标。若首批历史已包含执行事件，前端额外对齐一次当前 Run 与会话运行列表，避免 `run.started` 已在游标之前而让启动时缓存的 pending 状态一直显示“等待执行”。后续继续事件驱动失效，不增加轮询或逐条模型 delta 刷新。
 
 ### 8.1 生命周期
 
@@ -505,7 +521,7 @@ MVP Docker Compose 服务可为 `web`、`api`、`postgres`（安装 pgvector）�
 
 ## 16. DeepSeek Search 原生来源字段（2026-10-20 用户变更）
 
-- 唯一搜索端点固定为 `https://api.deepseek.com/v1/tools/search`，仅读取 `DEEPSEEK3_API_KEY`，不复用聊天网关 BASE_URL，无 Bocha 网络回退。单查询最多 128 字符、最多取 20 条（S1）；共享并发上限 3，每次请求启动间隔至少 0.21 秒（单 API 进程），请求/排队总预算 30 秒，不自动重试收费调用。多个进程共享账户配额需要后续 Redis 调度，当前不是分布式限流。
+- 唯一搜索端点固定为 `https://api.deepseek.com/v1/tools/search`，仅读取 `DEEPSEEK3_API_KEY`，不复用聊天网关 BASE_URL，无 Bocha 网络回退。单查询最多 128 字符、最多取 20 条（S1）；API 搜索通过 Redis 按命名空间与密钥指纹共享并发上限 3、至少 0.21 秒的准入间隔，请求/排队总预算 30 秒，不自动重试收费调用。独立 MCP 工具保留原本的单进程限流，不连接 Redis。
 - Source/Evidence 继续使用既有模型，无新增迁移。`locator.search_result` 保存 title/url/snippet/summary/content/rerank_score/authority/date/site_name/site_icon 以及计算指标；`published_at` 仅来自 date，统一 UTC，未知 null。S1 将 summary 与正文保存为不同 origin 的 excerpt，模型上下文按第 22 节 S4a 排序选择并抽取压缩。低于 1.5 或未知相关性、缺少 summary 的候选保存为 rejected，正常证据检索排除这些候选；权威度低不会自动否定用户评价。
 - `source_confidence = round(0.7 * rerank_score / 3 + 0.3 * authority / 4, 4)`，政策名 `deepseek-native-weighted-v1`。任一评分未知（authority=-1）则指数 null。这是项目自定义的来源参考指数，不是供应商提供的事实真实性概率；不额外推断旧 Bocha 来源质量或日期。历史政策名称与原始数值保留。
 - 有日期的有效证据按 date 从近到远提供，未知日期后置；Collector Prompt `collector-deepseek-search-v1` 明确产品消歧、官方来源及 after: 日期操作符，时效敏感的消息/评价优先近期；持续更新但无发布日期的官方价格页仍可用，Analyst 明确区分采集时间与发布时间并解释陈旧/冲突证据。
@@ -565,12 +581,13 @@ MVP Docker Compose 服务可为 `web`、`api`、`postgres`（安装 pgvector）�
 
 ## 22. S4a 证据上下文选择与抽取压缩（2026-11-29）
 
-- `evidence_context(rows, role, query="", budget=None)` 仅处理本次模型输入副本。Normalizer 仍只保留 review/product；按 `(locator.competitor_name, category)` 先选择各组最高分证据并预留短摘录，再将剩余预算按全局相关度用于补充证据或扩充已选摘录，不再固定 24/32 条。
+- 模型输入副本剔除 locator 的 `url/kind/search_query/fetch_url/rejection_reason`：URL 与来源类型已在证据顶层，搜索和抓取审计保留在数据库。原 Evidence/Source ID、顶层 URL、产品归属、发布时间、评分和原文偏移不变；避免最多六产品、多方向正文的重复元数据耗尽覆盖预算。该投影不改写持久化证据或前端来源详情。
+- `evidence_context(rows, role, query="", budget=None, reference_queries=None)` 仅处理本次模型输入副本。Normalizer 仍只保留 review/product；采集和分析按 `(locator.competitor_name, category)` 先选择各组最高分证据并预留短摘录。Reviewer 对每个被引用 Evidence ID 分别保留摘录，不能用同产品、同类别的另一条来源代替；再将剩余预算按相关度用于扩充摘录，不固定 24/32 条。
 - 确定性排序：`S = 0.45*L + 0.40*C + 0.10*O + 0.05*F`。`L` 为 query 的去重词集合与 excerpt 词集合的交集比例，英文大小写折叠、中文采用相邻双字；`C` 使用已保存 source_confidence，缺失时按 `0.7*rerank_score/3 + 0.3*authority/4` 的可用分量贡献排序分，未知分量不加分，不回填原字段。`O` 对 web_fetch/search_content 为 1，其他为 0；`F = 1/(1+age_days/365)`，age 相对于本批最新原生发布日期计算，未知/无效日期为 0，不使用采集时间；日期统一 UTC，同分按 Evidence ID 排序。
-- 证据预算默认复用 `ROLE_TOKEN_BUDGETS[role]`，可按调用覆盖。按与 ChatProvider 相同的 JSON 编码估算 `ceil(UTF-8字节数/3)`，计入原元数据、压缩标记、偏移与列表分隔符；这是证据列表的输入估算，不改变角色输出 max_tokens，也不代表整个 Prompt 的上限。覆盖预留从最多 80 字符逐步缩小；连各组原元数据和非空摘录都无法容纳时显式抛出 `evidence_context_budget_insufficient_for_coverage`，不静默丢组或超预算。
+- 证据输入预算默认复用 `ROLE_TOKEN_BUDGETS[role]`，Reviewer 独立使用 12000 估算 token 以容纳被引用来源，输出仍为原有 4000 token；调用仍可显式指定预算。按与 ChatProvider 相同的 JSON 编码估算 `ceil(UTF-8字节数/3)`，计入原元数据、压缩标记、偏移与列表分隔符；这是证据列表的输入估算，不改变其他角色的输出 max_tokens，也不代表整个 Prompt 的上限。覆盖预留从最多 80 字符逐步缩小；连各组原元数据和非空摘录都无法容纳时显式抛出 `evidence_context_budget_insufficient_for_coverage`，不静默丢组或超预算。Reviewer 的每条来源按实际引用它的陈述抽取相关原文，保留原偏移，避免研究主题过宽而漏选关键段落。
 - 超过 2000 字符或当前可用预算的 excerpt 复用 `chunk_text`，最多 600 字符、零重叠、优先句边界切块，按 query 词面匹配选择完整块，再按原文顺序以空行拼接，最终不超过 2000 字符及可用预算。预算紧张时缩小块长；不调用生成式摘要模型。`context_excerpt_compressed` 替代旧 truncated 标记；压缩行增加 `context_excerpt_spans[{start,end}]`，对应同一行原 Evidence ID 的原始 excerpt 字符偏移，保留可逐字核对的块边界。
 - `NodeContext.call` 从 Analyst 的 Skill id/展示名、skill_input.user_request，Writer/Reviewer 的 request.user_message，Collector/Normalizer 的 plan.scope 提炼 query；结合 context/plan/已确认 research_brief 的竞品名称，缺少名称时读取证据 locator 中的竞品名，不把 Profile UUID 当查询词；确认范围的主题、领域、重点和补充背景同样进入查询。只读当前上下文，不增加模型、搜索或知识库请求。
-- 角色提示词版本更新为 `business-research-evidence-context-v22`，Normalizer/Analyst/Writer/Reviewer 同步使用 compressed/spans 语义，逐字引用限定在单个原文块内。原 id/source_id/url/locator/search_scores 等字段、持久化证据、Reviewer 的 evidence_ids 校验、报告 Schema、公开 API/SSE、前端和搜索/RAG 核心均保持既有协议。
+- 角色提示词版本更新为 `business-research-evidence-context-v22`，Normalizer/Analyst/Writer/Reviewer 同步使用 compressed/spans 语义，逐字引用限定在单个原文块内。原 id/source_id/url/search_scores 和 locator 的产品及定位信息保留；持久化证据、Reviewer 的 evidence_ids 校验、报告 Schema、公开 API/SSE、前端和搜索/RAG 核心均保持既有协议。
 
 ## 23. S4b 运行时生命周期 Hooks（2026-11-29）
 
@@ -676,3 +693,74 @@ MVP Docker Compose 服务可为 `web`、`api`、`postgres`（安装 pgvector）�
 ### 仍未实现或待确认内容、下一切片建议
 
 当前没有时间序列契约，折线按本次要求退化为分布柱状图；未执行付费供应商调研。S6 不新增后续 MVP 切片；如要时间趋势，应先定义真实采样日期和可比口径，再扩展报告契约与图表。
+
+## Redis 搜索准入与运行事件通知（2026-11-29）
+
+- `infrastructure/search_admission.py` 使用 Redis `TIME` 和 Lua 原子管理在途租约及下次准入时间。同一 `RATE_LIMIT_NAMESPACE`、同一搜索密钥 SHA-256 指纹共享最多 3 个在途请求、至少 210 ms 的准入间隔。键不包含密钥原文或查询内容；租约最长 31 秒，覆盖工具排队与 HTTP 合计 30 秒的硬超时，正常结束、错误或取消均只释放自己的租约，崩溃遗留租约到期回收。
+- FastAPI lifespan 将准入器注入共享 `ToolRegistry`，初始查询、缺口补查询、即时问答和竞品补全均沿用同一搜索入口。Redis 准入失败返回脱敏的 `search_admission_unavailable`，不发送外部搜索、不退回进程内无限制执行、不重试付费 HTTP。现有 Tenant/Run 工具预约、查询预算、空结果计数与证据审查机制不变；独立 MCP/离线工具未注入 Redis 时保留本地限流。
+- `EventStore.append` 在当前 Session 记录各 Tenant/Run 本事务最新序号。资源工厂使用 `NotifyingAsyncSession`，先完成数据库 commit，再用有界 250 ms 的 Redis pipeline 发布序号；rollback 清除待通知项。频道包含部署命名空间、Tenant、Run；通知不带正文、私有材料或凭证。发布失败仅记录脱敏事件名，已提交结果仍可重放。
+- SSE 先订阅再读取数据库历史；通知唤醒后继续使用原 EventStore 授权、seq 排序及公开脱敏。空闲每 5 秒校验事件和运行状态，每秒以内复查认证；Redis 断开时重连订阅并继续周期补读。连续历史超过 500 条时立即翻页，终态排空尾页，心跳按真实时间发送；断开 SSE 不取消研究。
+- 公开 REST/OpenAPI、RunEventView v1、前端游标与报告结构保持兼容。既有 `useRunEvents` 收到 `report.updated` 后使报告查询失效并读取新版本；本次只为该行为增加前端测试。数据库、检查点仍以 PostgreSQL 为准，不新增依赖、迁移、可靠队列或自动故障接管。
+- 受控集成测试串起 Reviewer 缺口、包含缺口的新查询、真实 Redis 准入、mock HTTP 提供商、证据与新报告版本持久化、Redis 唤醒和完整 SSE 序列；外部模型和搜索均使用显式合成 fixture，不调用付费供应商。
+- 验证结果：`uv run --frozen pytest -m "not integration" -q --tb=short` 为 594 passed、150 deselected；Redis 执行、事件存储、缺口补检索、搜索预算、Run API/续跑、认证/安全及问答这九个集成测试文件共 82 passed。`npm test` 为 13 个文件、45 项通过，包含 `report.updated` 使报告从缺失字段的旧版本刷新到新版本、重复事件不重复刷新且不重连 SSE 的 Hook 测试。
+- `uv run --frozen ruff check apps/api`、`uv run --frozen mypy`（113 个源文件）、本次 11 个 Python 文件格式检查、前端新增测试 Prettier、`npm run typecheck`、`npm run lint`、`npm run build` 和 `git diff --check` 均通过。一次并发检查期间的独立 MCP 子进程启动超时，单独复跑通过，随后完整非集成测试也通过；未放宽超时或改动 MCP 逻辑。
+
+## 检索词与报告完整性修复（2026-11-29）
+
+- `queries.scope_query` 不再把 ResearchBrief.domain 追加到每条搜索词；领域仍作为研究上下文，用户明确指定的市场、人群和时效仍参与查询。有完整研究范围时也不再机械追加 `AI software` 或 `product`，无 ResearchBrief 的旧调用保留原有消歧行为。查询槽位、预算、Redis 准入及幂等键不变。
+- Analyst 显式接收确认的产品名单。产品能力使用最多三个共同任务维度逐产品覆盖；SWOT 四象限分别覆盖每个产品。`comparison_issues` 把表格空单元格定向交还 Analyst，明确无资料的记录可保留；用户评价不要求合成补齐，真实样本规则保持不变。
+- Writer 先生成正文与全篇结论，标准、深度模式随后独立调用 ASSESSOR。模型可根据定性检索内容评定 0–5 分，每项必须有理由与本 Run 的证据，来源无需自带数字评分。内部使用扁平的 `AssessmentOutline.scores` 数组，再转换为原有 `CompetitiveAssessment` 矩阵；重复评分、维度或产品覆盖不一致、权重不合计为 1 均不通过校验。
+- Writer 接收 `required_sections`、`required_pricing_products` 和 `validation_feedback`。章节集合不一致时按真实 Skill 产物重映射，保留有效总结与正文；含无效引用的条目被剔除并反馈，定价与评分失败不再清空整篇。`writer_feedback` 经状态传给 Reviewer 和下一轮 Writer，问题仍走原有有限返工与 `needs_review`，不伪报质量通过。
+- 流式模型响应分别限制 SSE 封装为 8 MB、累计正文为 2 MB，避免逐 token 事件的封装开销触发小报告失败；非流式 JSON 和未完成大帧仍受 2 MB 上限约束。网页与 PDF 标明“模型分析评分”，表格真实缺失显示“—”；价格、评论统计、时间序列继续使用来源事实。
+- 不新增依赖、迁移或公开报告字段。实际旧报告修复通过新建版本保存，历史版本与原有 Skill 快照保持不变；用户人工编辑文档不自动覆盖。
+- 验证：`uv run --frozen pytest -m "not integration" -q --tb=short` 为 608 passed、150 deselected；`npm test` 为 13 个文件、45 项通过。Ruff 检查、15 个相关 Python 文件格式检查、mypy（113 个源文件）、前端 typecheck/lint/build 与 OpenAPI 类型生成通过。
+- 相关六文件集成回归为 48 passed、1 failed；失败是既有 `test_missing_reference_is_repaired_without_repeating_searches` 仍断言 3 次首轮查询，实际标准档为 9 次。当前 HEAD 已使用每产品每方向 3 个槽位，本轮未更改此配额或该测试。新增缺口检索、Redis 准入与报告版本相关用例通过。
+- 已用真实模型复用已有来源重建一份旧报告并保存为下一版本：结论由空变为 218 字，新增三条发现、三项建议和 14 段章节正文；统一维度后表格空单元格由 45 个变为 0，生成五产品五维度共 25 项评分，无额外外部检索。旧版本可切换，新版保持待复核。浏览器验证桌面与 390px 移动视口无整页横向溢出，四张图表、评分权重展开与版本切换正常，控制台零错误与警告；更新后的 API 健康检查为 200。
+
+## 产品经理视角的决策报告（2026-11-29）
+
+### 问题与实现
+
+- 旧报告填满表格仍缺少竞品入选逻辑、用户任务与适用边界，建议只有指标名，没有负责人、执行阶段和验证方式。新增可选 `ReportDraft.research_scope` 保存本版本确认范围；`decision_frame` 包含研究问题、比较口径、逐产品的竞争关系与入选理由，以及 1–3 项分场景判断、来源与取舍。
+- `ReportAction` 增加可选 `owner_role/time_horizon/validation_plan`。新标准、深度报告的 Writer 生成这些字段，区分受影响用户与内部执行团队；负责角色与阶段是建议，验证方案说明任务、可观察结果及继续／停止条件，不伪装为公司的既定计划或效果承诺。
+- `agents/decision_quality.py` 校验确认名单的完整覆盖、目标产品与领域调研语义、场景中的产品名和去重、来源归属及行动完整性，定向返回 Writer。决策框架、范围与行动的变化进入审查 digest，仅修正这些内容也可被识别为真实返工。
+- Analyst、Writer、ASSESSOR 和 Reviewer 统一区分事实、商业推断与建议：未检索到不能推成能力不存在、报价高或确定流失；旧投诉不能证明当前普遍问题；厂商宣传不能当作实测提效。Reviewer 根据已有主题内容审查，不要求每个模板主题独立成章；有明确缺口的 null 评分合法。
+- 模型交接的 `WritingOutline/OutlineSection/AssessmentOutline` 忽略未声明的附加备注字段，再转换成严格的业务契约。必需字段、字段类型、证据引用、评分完整性及持久报告仍校验；不会补括号、伪造数值或修改冻结的 Skill Schema。这解决了模型附带 `extra_*_note` 导致有效总结整篇丢弃的实测故障。
+- Reviewer 保留每条被引用来源，使用独立的 12000 估算 token 输入预算，输出仍为 4000。按引用该 Evidence ID 的具体陈述挑选原文段落，保留原始偏移；数据库的来源不改写，避免同类别来源被遗漏或关键原文因宽泛查询而未进入审查。
+- 网页正文、编辑器初始文档与 PDF 同步输出范围、竞争关系、场景判断和行动验证；新引用统一进入报告编号与来源清单。已有人工文档不覆盖，旧版本缺少新字段时保持原有展示。
+- 定价简表未列出某产品时，只从分析结果中恢复该产品已经明确记录的 `insufficient_evidence`、空引用缺价说明；没有记录的遗漏继续交给审查，不补金额、不伪造来源，也不把资料不足转成零成本。
+
+### 兼容性与验证范围
+
+不新增数据库迁移、依赖或接口端点；报告 JSON 增加可选字段，schema_version 仍为 1，OpenAPI 与 TypeScript 类型同步生成。保留旧四核心 Run 的 Skill 快照，新的研究仍执行五项核心 Skill。相关行为测试覆盖旧报告、新字段入库交接、来源编号、领域调研无目标产品、单独修正决策框架、缺失行动验证、PDF 文本及模型附加备注。
+
+### 本轮验收结果
+
+- `uv run --frozen pytest -m "not integration" -q --tb=short`：625 passed、150 deselected。缺口补检索、Redis 执行、报告文档三个集成测试文件复跑：15 passed。先前记录的旧查询次数断言失败未纳入这三个文件，也未通过修改配额或删除断言规避。
+- 前端 `npm.cmd run typecheck`、`npm.cmd run lint`、`npm.cmd test`、`npm.cmd run build` 均通过；测试为 13 个文件、46 项。Ruff 检查、11 个相关 Python 文件格式检查、mypy（114 个源文件）、OpenAPI 类型生成与 `git diff --check` 通过。
+- 实际报告已保存为 v7，保留 v1–v6。五个产品均有竞争关系与入选理由，包含三类场景判断、三项具备负责角色／阶段／验证方案的行动；对比表空单元格为 0，真实缺价保留明确说明。沿用原 Run 已确认的通用／综合视角及四核心快照，没有将历史研究范围改写为新的产品经理视角任务。
+- v7 复用现有来源、没有新增外部搜索。评分为四维度共 20 项，其中 15 项有分数，定价维度五项均为 `null`；本轮没有足够可比价格，不能用无关来源补分。该结果更新了前一节旧版本的 25 项评分记录。
+- 更新后的 API 健康检查为 200。浏览器验证 v5／v7 切换、正文新结构与四张图表正常；1440px 桌面与 390px 移动视口没有整页横向溢出，移动端对比表在各自容器内滚动；控制台零错误、零警告。
+- v7 实际 PDF 导出返回 200，生成 17 页。已逐页渲染检查，研究范围、竞争关系、场景判断、行动验证与引用均进入导出，中文文本提取无替换字符。
+- 实际 Reviewer 已复审，v7 仍为 `needs_review`：现有来源缺少可比报价与免费额度，部分评论的产品归属／情感分类和部分 SWOT 推断仍有争议。结构和校验升级不等于历史证据自动达标；下一切片优先补同口径价格与原始评论，再定向重算相关分析和复审。
+
+## 竞品档案的逐产品优势与风险（2026-11-29）
+
+- 旧概览直接显示 `swot_analysis.claims`，而共享证据可能支撑跨产品比较，不能据此把整条 Claim 视为某个产品的优势或风险。新展示只读取独立的 `overview.insights`，不再使用汇总 Claim；结构化研究投影也优先尊重条目的显式 `competitor_name`，排除其他产品即使共用了来源的条目。
+- `CompetitorInsightsService` 分两次模型调用：先结合当前产品名称、公司、官网与简介生成一条最多 128 字符的查询，再通过现有 `ToolRegistry.deepseek_search` 检索一次（最多五个来源，开启内容返回），最后从本次来源生成该产品最多三项优势、三项风险及具体缺口。查询不机械追加行业领域，不批量扩写多个搜索词；搜索继续使用共享 Redis 准入。
+- 查询必须包含当前产品名称，分析必须返回相同产品名，每项引用必须属于本次检索来源。缺少风险资料时不生成负面判断；搜索为空、模型格式或引用错误保留失败状态，不展示其他产品或历史汇总内容。新来源以目录记录 ID 为命名空间保存引用 ID，隔离不同产品与租户。
+- 沿用 `CompetitorAutofill` 后台任务，基本资料处理空闲后认领待补全的优势与风险。`FOR UPDATE SKIP LOCKED` 认领后先提交 `insights_status=running`，再调用模型与检索；成功／失败均持久化，重启、GET 或多 worker 不重复自动尝试。真实模型、usage、Prompt 版本、查询和来源保存在既有 `overview_json.generation.insights`，不新增表、迁移或接口端点。
+- 每个产品的基础资料搜索与本次优势／风险补全是两个独立的一次性流程；本次不是给每次档案读取增加检索。用户已有字段、核心发现及历史报告不改写，生成期间的人工编辑保留。前端在待处理或运行时读取状态，完成或失败后停止该补全的轮询。按最新展示要求，`CompetitorInsights` 仅渲染非空优势／风险分类，不显示 `gaps`、空分类提示和来源列表；两类均为空时不渲染该分析卡片。后台仍保存完整缺口与引用，不重新搜索或生成分析。
+- 检索审计保存本次 `source_ids`，格式校验失败记录脱敏的字段路径和错误类型，不记录输入原文。此次真实回填中 Kimi 首次分析格式校验失败，复用了已保存的五条检索来源重新生成，未追加搜索；当前账号 12 个产品均已保存独立优势与风险，各三项，合计 12 次专项检索。
+- 验证：`uv run --frozen pytest -m 'not integration' -q --tb=short` 为 627 passed、159 deselected；本次竞品优势风险、原有自动补全、概览和工作空间四个集成测试文件为 27 passed。覆盖一产品一查询、刷新／重启不重搜、多 worker 认领、错误产品名／引用／格式拒绝、空结果、真实缺口、租户隔离和并发人工编辑保留。
+- 前端 14 个文件、50 项测试通过，typecheck、lint、Docker Web 生产构建、API 类型生成、Ruff、7 个相关 Python 文件格式、mypy（115 个源文件）及 `git diff --check` 通过。因 Browser plugin 不可用，使用现有 Playwright 验证：飞书切换到钉钉后两类判断与来源一并变化，来源折叠可展开，刷新后读取已保存内容；1440px 桌面与 390px 移动视口无整页横向溢出，无框架错误遮罩，控制台零错误、零警告。
+
+## 大证据量 Reviewer 路由修复（2026-11-29）
+
+- 已复现 `runtime_error_ValueError`：证据路由把 208 条有效来源传入单次 Reviewer 上下文；保留每个 Evidence ID 的元数据已超过 12000 估算 token，压缩正文仍不能覆盖，因此抛出 `evidence_context_budget_insufficient_for_coverage`。失败发生在模型调用之前，与 Redis、数据库约束和供应商配置无关。
+- `review_evidence_batches` 按序保留全部来源，为每条来源的元数据、摘录和偏移预留输入预算；不截取前 N 条，也不改变持久化证据。小输入仍沿用一次核对；大输入先冻结具体必选事实，再用相同事实逐批核对，最多三个批次并发。
+- 每批必须完整回答冻结的事实，引用必须属于该批且原文可验证。汇总时任何一批存在证据均转 Analyst；明确不公开次之；只有全部批次均缺少事实才允许在既有预算和幂等约束下转 Collector。遗漏核对、跨批伪造引用和不可容纳的单条元数据返回明确错误码，沿用既有 Reviewer 返工边界；批次失败或取消会回收未完成任务。
+- 上下文容量不足使用独立 `EvidenceContextBudgetError`，`NodeContext` 将此类容量错误转换成可处理的 `ProviderError`；非法预算等其他 `ValueError` 不被吞掉。主 Reviewer 对报告已引用来源的逐 ID 保留规则、输出预算、搜索额度、数据库 Schema、公开 API 和前端协议不变。
+- 验证：`uv run --frozen pytest -m 'not integration' -q --tb=short` 为 664 passed、173 deselected；本次六项分批单元测试与原缺口补检、运行返工、Redis 集成测试合跑为 37 passed，新增大来源量完整调研集成测试为 1 passed（合计 32 项集成测试）。Ruff 检查、五个相关 Python 文件格式检查、mypy（116 个源文件）和 `git diff --check` 通过。
+- 更新本地 API 后，8001 与 8080 代理的 readiness 均为 200。对原故障任务的真实证据验证：208 个 ID 全部保留，分为 29/30/29/30/30/30/30 条共七批，分别为 11993/11988/11998/11999/12000/11998/11992 估算 token，每批均不超过 12000。
+- 原 Run `47825116-337d-4022-bc76-0acfea8fcc1b` 从 Reviewer 检查点续跑结束，`error_code=null`，保存三个 QualityReview 和 v3–v5 新报告版本。最后一轮七个批次模型调用全部完成，输入计数合计 208；最后一次质检不再含证据路由错误。前两轮模型引用分别因跨产品和非逐字引用被拒绝，并进入受控返工；没有忽略这些检查。最终 v5 为 `needs_review`，尚有 14 项报告结构／内容质检问题，包括 Writer Schema、全篇结论、决策框架与竞争力评估；累计仍为原 54 次搜索，没有执行新补检，不能把本次运行异常修复称为报告质量或真实补检闭环通过。Run 与报告读取接口实测均返回 200。

@@ -61,7 +61,7 @@ def report_chart_flowables(report: ReportDraft, body: ParagraphStyle) -> list[Fl
             name: [assessment.scores[d][name].score for d in dimensions]
             for name in assessment.scores[dimensions[0]]
         }
-    add("竞品能力雷达图 · 评分 0–5", True)
+    add("竞品能力雷达图 · 模型分析评分 0–5", True)
     if len(dimensions) >= 3 and any(v is not None for row in series.values() for v in row):
         drawing = Drawing(505, 320)
 
@@ -167,7 +167,7 @@ def report_chart_flowables(report: ReportDraft, body: ParagraphStyle) -> list[Fl
     else:
         add(EMPTY)
 
-    add("竞品定位散点图 · 评分 0–5", True)
+    add("竞品定位散点图 · 模型分析评分 0–5", True)
     for x in range(len(dimensions)):
         for y in range(x + 1, len(dimensions)):
             points = [

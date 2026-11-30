@@ -1,13 +1,15 @@
 """Native search metadata in a real migrated, tenant-scoped disposable database."""
 
+import asyncio
 from uuid import uuid4
 
 import pytest
+from conftest import migrate
 
 from app.application.auth import AuthService
 from app.application.run_preparation import RunPreparation, RunRequest
 from app.domain.search import SearchResultMetadata
-from app.infrastructure.database.knowledge import Evidence
+from app.infrastructure.database.knowledge import Evidence, Source
 from app.infrastructure.research_store import ResearchStore
 from tests.integration.test_skill_snapshots import thread
 from tests.integration.test_skills import headers, register
@@ -85,7 +87,52 @@ def test_native_metadata_relevance_recency_and_tenant_readback(api_client):
         assert api_client.get(f"/api/v1/evidence/{evidence_id}").status_code == 404
 
 
-def test_full_text_is_additional_traceable_tenant_scoped_evidence(api_client):
+def test_origin_migration_preserves_existing_summary_and_evidence(api_client):
+    register(api_client)
+    thread_id = thread(api_client)
+    token = api_client.cookies["sg_session"]
+
+    async def prepare():
+        async with api_client.app.state.resources.sessions() as db:
+            context = await AuthService(db, api_client.app.state.settings).resolve(token)
+            run = await RunPreparation(db, context, api_client.app.state.skills).prepare(
+                thread_id, RunRequest(user_message="Legacy source migration fixture"), str(uuid4())
+            )
+        return ResearchStore(api_client.app.state.resources.sessions, context, run.run_id)
+
+    store = api_client.portal.call(prepare)
+    url = api_client.app.state.settings.database_url.get_secret_value()
+    migrate(url, "downgrade", "0010_knowledge_chunks")
+    page = {
+        "url": "https://example.com/legacy",
+        "excerpt": "Identical legacy summary and body",
+        "origin": "search_summary",
+    }
+    evidence_id = api_client.portal.call(store.save_source, page, "product")
+    before = api_client.portal.call(store.rows, Source)[0]
+
+    migrate(url, "upgrade", "head")
+
+    assert api_client.portal.call(store.save_source, page, "product") == evidence_id
+    after = api_client.portal.call(store.rows, Source)[0]
+    assert (after.id, after.content_hash, after.created_at) == (
+        before.id,
+        before.content_hash,
+        before.created_at,
+    )
+    body_id = api_client.portal.call(
+        store.save_source, {**page, "origin": "search_content"}, "product"
+    )
+    evidence = api_client.portal.call(store.evidence)
+    assert {row["id"] for row in evidence} == {str(evidence_id), str(body_id)}
+    legacy = next(row for row in evidence if row["id"] == str(evidence_id))
+    assert legacy["source_id"] == str(before.id)
+    for saved_id in (evidence_id, body_id):
+        assert api_client.get(f"/api/v1/evidence/{saved_id}").status_code == 200
+
+
+@pytest.mark.parametrize("concurrent", [False, True], ids=["sequential", "concurrent"])
+def test_full_text_is_additional_traceable_tenant_scoped_evidence(api_client, concurrent):
     register(api_client)
     thread_id = thread(api_client)
     token = api_client.cookies["sg_session"]
@@ -105,8 +152,8 @@ def test_full_text_is_additional_traceable_tenant_scoped_evidence(api_client):
             rerank_score=2.4,
             authority=4,
         )
-        ids = []
-        for origin in ["search_summary", "search_content", "web_fetch"]:
+
+        async def save(origin):
             page = {
                 "url": native.url,
                 "title": native.title,
@@ -119,7 +166,21 @@ def test_full_text_is_additional_traceable_tenant_scoped_evidence(api_client):
             }
             evidence_id = await store.save_source(page, "pricing")
             assert await store.save_source(page, "pricing") == evidence_id
-            ids.append(str(evidence_id))
+            return str(evidence_id)
+
+        origins = ["search_summary", "search_content", "web_fetch"]
+        if concurrent:
+            results = await asyncio.gather(*(save(origin) for origin in origins * 2))
+            assert results[:3] == results[3:]
+            ids = results[:3]
+        else:
+            ids = [await save(origin) for origin in origins]
+        sources = await store.rows(Source)
+        assert len(sources) == 3
+        assert len({source.content_hash for source in sources}) == 1
+        assert {row.source_id for row in await store.rows(Evidence)} == {
+            source.id for source in sources
+        }
         evidence = await store.evidence()
         assert len(set(ids)) == len(evidence) == 3
         assert [row["origin"] for row in evidence] == [

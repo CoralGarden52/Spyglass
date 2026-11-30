@@ -27,29 +27,39 @@ async def stream_run_events(
     disconnected: Callable[[], Awaitable[bool]],
 ) -> AsyncIterator[str]:
     store = EventStore(resources.sessions, context, run_id)
-    cursor, ticks = after_seq, 0
-    while not await disconnected():
-        # A stream does not grant a permanent session: revalidate membership and expiry.
-        async with resources.sessions() as db:
-            try:
-                current = await AuthService(db, settings).resolve(token)
-            except DomainError:
-                return
-            if current.tenant_id != context.tenant_id:
-                return
-        for event in await store.history(cursor):
-            cursor = event.seq
-            yield sse_frame(event)
-        async with resources.sessions() as db:
-            status = (await RunReadRepository(db, context).get(run_id)).data.status
-        if status in TERMINAL:
-            # Terminal transition and its last event are atomic. Drain all remaining pages.
-            while tail := await store.history(cursor):
-                for event in tail:
+    loop = asyncio.get_running_loop()
+    cursor, refresh = after_seq, True
+    next_refresh, next_heartbeat = loop.time(), loop.time() + 5
+    async with resources.run_events.listen(context.tenant_id, run_id) as subscription:
+        while not await disconnected():
+            # Session revocation is still checked at least once per second while idle.
+            async with resources.sessions() as db:
+                try:
+                    current = await AuthService(db, settings).resolve(token)
+                except DomainError:
+                    return
+                if current.tenant_id != context.tenant_id:
+                    return
+            if refresh or loop.time() >= next_refresh:
+                page = await store.history(cursor)
+                for event in page:
                     cursor = event.seq
                     yield sse_frame(event)
-            return
-        ticks += 1
-        if ticks % 20 == 0:
-            yield ": keep-alive\n\n"
-        await asyncio.sleep(0.25)
+                async with resources.sessions() as db:
+                    status = (await RunReadRepository(db, context).get(run_id)).data.status
+                if status in TERMINAL:
+                    # Terminal transition and its last event are atomic. Drain remaining pages.
+                    while tail := await store.history(cursor):
+                        for event in tail:
+                            cursor = event.seq
+                            yield sse_frame(event)
+                    return
+                next_refresh = loop.time() + 5
+                if len(page) == 500:
+                    refresh = True
+                    continue
+            if loop.time() >= next_heartbeat:
+                next_heartbeat = loop.time() + 5
+                yield ": keep-alive\n\n"
+            # Redis is only a wakeup: reconcile the database every five seconds as well.
+            refresh = await subscription.wait(min(1, max(0, next_refresh - loop.time())))

@@ -4,10 +4,11 @@ from math import isclose
 from typing import Annotated, Any, Literal, Protocol, Self
 from uuid import UUID
 
-from pydantic import Field, model_validator
+from pydantic import ConfigDict, Field, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
 from app.agent.skills.contracts import Contract
+from app.domain.research_brief import ResearchBrief
 
 Role = Literal["planner", "collector", "normalizer", "analyst", "writer", "reviewer"]
 Target = Literal["collector", "analyst", "writer"]
@@ -72,6 +73,21 @@ class CollectionPlan(Contract):
     searches: list[SearchTask] = Field(max_length=120)
 
 
+class EvidenceGap(Contract):
+    competitor_name: str = Field(min_length=1, max_length=200, pattern=r"\S")
+    category: Literal["product", "pricing", "review", "market"]
+    missing_information: str = Field(min_length=1, max_length=500, pattern=r"\S")
+
+
+class GapSearch(Contract):
+    gap_id: str = Field(min_length=1, max_length=80)
+    query: str = Field(min_length=1, max_length=128, pattern=r"\S")
+
+
+class GapCollectionPlan(Contract):
+    searches: list[GapSearch] = Field(max_length=6)
+
+
 class ProfileDraft(Contract):
     name: str = Field(min_length=1, max_length=200)
     evidence_ids: list[UUID]
@@ -105,6 +121,7 @@ class Issue(Contract):
     evidence_id: UUID | None = None
     description: str = Field(min_length=1, max_length=1000)
     repair_request: str = Field(min_length=1, max_length=1000)
+    search_gap: EvidenceGap | None = None
 
 
 class ReviewVerdict(Contract):
@@ -150,10 +167,49 @@ class ReportAction(Contract):
     success_metric: str = Field(min_length=1, max_length=600)
     tradeoff: str = Field(min_length=1, max_length=600)
     evidence_ids: list[UUID] = Field(min_length=1)
+    owner_role: str | None = Field(default=None, min_length=1, max_length=200, pattern=r"\S")
+    time_horizon: str | None = Field(default=None, min_length=1, max_length=200, pattern=r"\S")
+    validation_plan: str | None = Field(default=None, min_length=1, max_length=800, pattern=r"\S")
+
+
+class CompetitorSelection(Contract):
+    competitor_name: str = Field(min_length=1, max_length=200)
+    relationship: Literal["focal", "direct", "indirect", "substitute"]
+    rationale: str = Field(min_length=1, max_length=600, pattern=r"\S")
+    evidence_ids: list[UUID] = Field(min_length=1)
+
+
+class ScenarioDecision(Contract):
+    scenario: str = Field(min_length=1, max_length=200, pattern=r"\S")
+    target_user: str = Field(min_length=1, max_length=300, pattern=r"\S")
+    preferred_products: list[str] = Field(min_length=1, max_length=6)
+    rationale: str = Field(min_length=1, max_length=800, pattern=r"\S")
+    tradeoff: str = Field(min_length=1, max_length=600, pattern=r"\S")
+    evidence_ids: list[UUID] = Field(min_length=1)
+
+
+class DecisionFrame(Contract):
+    research_question: str = Field(min_length=1, max_length=600, pattern=r"\S")
+    comparison_basis: str = Field(min_length=1, max_length=1000, pattern=r"\S")
+    competitor_selection: list[CompetitorSelection] = Field(min_length=1, max_length=6)
+    scenario_decisions: list[ScenarioDecision] = Field(min_length=1, max_length=3)
+
+    @property
+    def evidence_ids(self) -> list[UUID]:
+        return [ref for item in self.competitor_selection for ref in item.evidence_ids] + [
+            ref for item in self.scenario_decisions for ref in item.evidence_ids
+        ]
 
 
 class CompetitiveScore(Contract):
-    score: float | None = Field(default=None, ge=0, le=5, allow_inf_nan=False, strict=True)
+    score: float | None = Field(
+        default=None,
+        ge=0,
+        le=5,
+        allow_inf_nan=False,
+        strict=True,
+        description="模型基于定性检索证据评定的 0–5 分；来源无需数字评分，无相关依据时为 null。",
+    )
     evidence_ids: list[UUID] = Field(default_factory=list)
     explanation: str = Field(min_length=1, max_length=1000, pattern=r"\S")
 
@@ -189,6 +245,43 @@ class CompetitiveAssessment(Contract):
         return self
 
 
+class AssessmentRating(CompetitiveScore):
+    dimension: str = Field(min_length=1)
+    competitor_name: str = Field(min_length=1)
+
+
+class AssessmentOutline(Contract):
+    """Flat model handoff; the persisted assessment keeps its existing matrix shape."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    dimensions: list[str] = Field(min_length=3, max_length=5)
+    scores: list[AssessmentRating] = Field(min_length=3, max_length=30)
+    weights: dict[str, Annotated[float, Field(ge=0, le=1, allow_inf_nan=False, strict=True)]]
+    methodology: str = Field(min_length=1, max_length=4000, pattern=r"\S")
+
+    def as_assessment(self) -> CompetitiveAssessment:
+        scores: dict[str, dict[str, CompetitiveScore]] = {}
+        for item in self.scores:
+            row = scores.setdefault(item.dimension, {})
+            if item.competitor_name in row:
+                raise ValueError("duplicate_competitive_rating")
+            row[item.competitor_name] = CompetitiveScore(
+                score=item.score, evidence_ids=item.evidence_ids, explanation=item.explanation
+            )
+        return CompetitiveAssessment(
+            dimensions=self.dimensions,
+            scores=scores,
+            weights=self.weights,
+            methodology=self.methodology,
+        )
+
+    @model_validator(mode="after")
+    def require_complete_matrix(self) -> Self:
+        self.as_assessment()
+        return self
+
+
 class SectionPlan(Contract):
     skill_id: str
     claim_ids: list[UUID]
@@ -203,9 +296,19 @@ class WritingPlan(Contract):
     key_findings: list[ReportParagraph] = Field(default_factory=list, max_length=3)
     actions: list[ReportAction] = Field(default_factory=list, max_length=3)
     competitive_assessment: CompetitiveAssessment | None = None
+    decision_frame: DecisionFrame | None = None
 
 
 class OutlineSection(Contract):
+    model_config = ConfigDict(extra="ignore")
+
+    @model_validator(mode="before")
+    @classmethod
+    def reject_claim_selection(cls, value: Any) -> Any:
+        if isinstance(value, dict) and "claim_ids" in value:
+            raise ValueError("writer_cannot_select_or_omit_persisted_claims")
+        return value
+
     skill_id: str
     narrative: list[ReportParagraph] = Field(
         max_length=4, description="有相关证据时写 1–3 段正文；无相关证据时返回 []。"
@@ -214,12 +317,15 @@ class OutlineSection(Contract):
 
 
 class WritingOutline(Contract):
+    model_config = ConfigDict(extra="ignore")
+
     title: str = Field(min_length=1, max_length=200)
     sections: list[OutlineSection] = Field(min_length=4, max_length=7)
     executive_summary: ReportParagraph | None
     key_findings: list[ReportParagraph] = Field(max_length=3)
     actions: list[ReportAction] = Field(max_length=3)
     competitive_assessment: CompetitiveAssessment | None = None
+    decision_frame: DecisionFrame | None = None
 
 
 class ReportClaim(Contract):
@@ -251,3 +357,5 @@ class ReportDraft(Contract):
     key_findings: list[ReportParagraph] = Field(default_factory=list, max_length=3)
     actions: list[ReportAction] = Field(default_factory=list, max_length=3)
     competitive_assessment: CompetitiveAssessment | None = None
+    decision_frame: DecisionFrame | None = None
+    research_scope: ResearchBrief | None = None

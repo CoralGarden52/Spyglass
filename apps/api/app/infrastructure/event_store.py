@@ -16,6 +16,7 @@ from app.infrastructure.database.events import RunEvent, RunStep, ToolCall
 from app.infrastructure.database.knowledge import Report
 from app.infrastructure.database.research import Message, Project, Run, Thread
 from app.infrastructure.desensitize import desensitize, desensitize_data
+from app.infrastructure.run_notifications import PENDING_NOTIFICATIONS
 
 TERMINAL = {"completed", "failed", "cancelled", "needs_review"}
 ACTIVE_STEP: ContextVar[UUID | None] = ContextVar("spyglass_step", default=None)
@@ -146,6 +147,9 @@ class EventStore:
             )
         )
         await db.flush()
+        db.info.setdefault(PENDING_NOTIFICATIONS, {})[(self.tenant_id, self.run_id)] = (
+            int(seq or 0) + 1
+        )
 
     async def emit(self, kind: str, payload: dict[str, Any], identity: str | None = None) -> None:
         async with self.sessions() as db:

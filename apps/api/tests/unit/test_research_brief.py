@@ -109,7 +109,7 @@ def test_confirmed_scope_controls_all_products_context_and_search_recency(freshn
     assert {task.competitor_name for task in tasks} == set(selected.competitor_names)
     assert len(tasks) == 27
     for task in tasks:
-        assert "AI 代码编辑器" in task.query
+        assert "AI 代码编辑器" not in task.query
         assert "北美" in task.query and "开发者" in task.query
         assert len(task.query) <= 128
         assert "2099" not in task.query

@@ -157,6 +157,11 @@ def render_report_pdf(report: ReportRead, evidence: list[EvidenceRead]) -> bytes
             for action in report.content.actions:
                 add(f"{action.priority} · {action.action}")
                 add(f"目标用户：{action.target_user}；解决问题：{action.problem}")
+                if action.owner_role and action.time_horizon and action.validation_plan:
+                    add(
+                        f"建议负责：{action.owner_role}；建议阶段：{action.time_horizon}；"
+                        f"验证方案：{action.validation_plan}"
+                    )
                 story.append(
                     Paragraph(
                         escape(
@@ -165,6 +170,50 @@ def render_report_pdf(report: ReportRead, evidence: list[EvidenceRead]) -> bytes
                         )
                         + " "
                         + cited(action.evidence_ids),
+                        body,
+                    )
+                )
+        scope, frame = report.content.research_scope, report.content.decision_frame
+        if scope or frame:
+            add("研究范围与比较口径", heading)
+        if scope:
+            label = "目标产品" if scope.scope_type == "product" else "研究主题"
+            add(
+                f"{label}：{scope.subject}；市场：{scope.market}；用户：{scope.target_user}；"
+                f"视角：{scope.perspective}；资料时效：{scope.freshness}"
+            )
+        if frame:
+            add("研究问题：" + frame.research_question)
+            add("比较口径：" + frame.comparison_basis)
+            relationships = {
+                "focal": "目标产品",
+                "direct": "直接竞品",
+                "indirect": "间接竞品",
+                "substitute": "替代方案",
+            }
+            for selection in frame.competitor_selection:
+                story.append(
+                    Paragraph(
+                        escape(
+                            f"{selection.competitor_name} · "
+                            f"{relationships[selection.relationship]}：" + selection.rationale
+                        )
+                        + " "
+                        + cited(selection.evidence_ids),
+                        body,
+                    )
+                )
+            add("场景化竞争判断", heading)
+            for scenario in frame.scenario_decisions:
+                add(
+                    f"{scenario.scenario} · {scenario.target_user} · 优先考虑："
+                    + "、".join(scenario.preferred_products)
+                )
+                story.append(
+                    Paragraph(
+                        escape(scenario.rationale + "；取舍：" + scenario.tradeoff)
+                        + " "
+                        + cited(scenario.evidence_ids),
                         body,
                     )
                 )
@@ -219,7 +268,7 @@ def render_report_pdf(report: ReportRead, evidence: list[EvidenceRead]) -> bytes
             )
             covered.add(paragraph.statement)
         for claim in section.claims:
-            if claim.statement in covered:
+            if claim.statement in covered or claim.status == "insufficient_evidence":
                 continue
             add(claim.statement)
             citations = cited(claim.evidence_ids)
@@ -232,6 +281,8 @@ def render_report_pdf(report: ReportRead, evidence: list[EvidenceRead]) -> bytes
             ):
                 continue
             for item in section.analysis.get(group, []):
+                if item.get("evidence_status") == "insufficient_evidence":
+                    continue
                 if comparison and item.get("competitor_name") in comparison.competitors:
                     continue
                 if item.get("statement") in rendered:
@@ -240,8 +291,6 @@ def render_report_pdf(report: ReportRead, evidence: list[EvidenceRead]) -> bytes
                 citations = cited(item_references(item))
                 if citations:
                     story.append(Paragraph(citations, small))
-        for note in dict.fromkeys(section.limitations):
-            add(note, small)
     add("数据图表", heading)
     story.extend(report_chart_flowables(report.content, body))
     detailed_plans = [
@@ -249,6 +298,7 @@ def render_report_pdf(report: ReportRead, evidence: list[EvidenceRead]) -> bytes
         for section in report.content.sections
         if section.pricing_comparison
         for plan in section.analysis.get("plans", [])
+        if plan.get("evidence_status") != "insufficient_evidence"
     ]
     if detailed_plans:
         add("完整套餐明细", heading)

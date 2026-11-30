@@ -41,6 +41,14 @@ class ProfileSource(BaseModel):
     excerpt: str
 
 
+class ProductInsights(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    competitor_name: str = Field(min_length=1, max_length=200)
+    strengths: list[OverviewFinding] = Field(max_length=3)
+    risks: list[OverviewFinding] = Field(max_length=3)
+    gaps: list[str] = Field(max_length=4)
+
+
 class CompetitorOverview(BaseModel):
     schema_version: Literal[1] = 1
     sources: list[ProfileSource]
@@ -51,3 +59,7 @@ class CompetitorOverview(BaseModel):
     summary_report_id: UUID | None = None
     search_query: str | None = None
     autofill_status: Literal["running", "completed", "failed"] | None = None
+    insights: ProductInsights | None = None
+    insights_status: Literal["running", "completed", "failed"] | None = None
+    insights_query: str | None = None
+    insights_searched_at: datetime | None = None

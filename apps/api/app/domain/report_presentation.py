@@ -35,6 +35,8 @@ def item_references(item: dict[str, Any]) -> list[UUID]:
 
 
 def entry_text(group: str, item: dict[str, Any]) -> str:
+    if item.get("evidence_status") == "insufficient_evidence":
+        return "—"
     if group == "reviews":
         aspects = "；".join(
             f"{a['aspect_key']}（{SENTIMENTS[a['sentiment']]}）：{a['opinion_span']}"
@@ -73,6 +75,20 @@ def build_comparisons(content: ReportDraft, competitors: list[str]) -> list[Comp
                     for name in competitors
                 ],
             )
+            for name, cell in zip(
+                competitors, dimensions[("pricing", "可比使用成本")].cells, strict=True
+            ):
+                if not cell:
+                    cell.extend(
+                        ComparisonEntry(
+                            statement="—",
+                            original_statement=item["statement"],
+                            evidence_ids=[],
+                        )
+                        for item in section.analysis.get("plans", [])
+                        if item.get("competitor_name") == name
+                        and item.get("evidence_status") == "insufficient_evidence"
+                    )
         for group, label in GROUPS.items():
             if (
                 len(competitors) < 2
@@ -101,7 +117,9 @@ def build_comparisons(content: ReportDraft, competitors: list[str]) -> list[Comp
                     ComparisonEntry(
                         statement=entry_text(group, item),
                         original_statement=item.get("statement"),
-                        evidence_ids=item_references(item),
+                        evidence_ids=[]
+                        if item.get("evidence_status") == "insufficient_evidence"
+                        else item_references(item),
                     )
                 )
         if dimensions:
@@ -159,6 +177,8 @@ def reference_ids(
         refs.extend(finding.evidence_ids)
     for action in content.actions:
         refs.extend(action.evidence_ids)
+    if content.decision_frame:
+        refs.extend(content.decision_frame.evidence_ids)
     for section in content.sections:
         table = next((t for t in tables if t.skill_id == section.skill_id), None)
         covered = covered_statements(table, section, bool(content.actions))

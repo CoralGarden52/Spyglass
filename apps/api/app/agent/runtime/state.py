@@ -22,4 +22,5 @@ class ResearchState(TypedDict, total=False):
     status: str
     repair_changed: bool
     writer_error: str | None
+    writer_feedback: list[str]
     assistant_reply: str | None

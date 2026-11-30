@@ -7,7 +7,11 @@ import pytest
 
 from app.agent.runtime.context import NodeContext
 from app.agent.runtime.contracts import ROLE_TOKEN_BUDGETS, ModelReply
-from app.agent.runtime.evidence_context import evidence_context
+from app.agent.runtime.evidence_context import (
+    REVIEW_EVIDENCE_TOKENS,
+    evidence_context,
+    review_reference_queries,
+)
 
 
 def evidence(key, name="Alpha", category="product", excerpt="Exact quote", **values):
@@ -118,7 +122,8 @@ def test_serialized_evidence_fits_each_role_budget_including_metadata(role):
     ]
     result = evidence_context(rows, role, "企业定价 enterprise pricing")
     assert result
-    assert estimated_tokens(result) <= ROLE_TOKEN_BUDGETS[role]
+    expected = REVIEW_EVIDENCE_TOKENS if role == "reviewer" else ROLE_TOKEN_BUDGETS[role]
+    assert estimated_tokens(result) <= expected
 
 
 def test_coverage_survives_tight_budget_with_long_multilingual_excerpts():
@@ -131,6 +136,45 @@ def test_coverage_survives_tight_budget_with_long_multilingual_excerpts():
     assert {r["id"] for r in result} == {r["id"] for r in rows}
     assert all(r["excerpt"] for r in result)
     assert estimated_tokens(result) <= 4000
+
+
+def test_six_product_coverage_does_not_spend_context_on_duplicate_trace_metadata():
+    rows = []
+    for name in ["Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta"]:
+        for category in ["product", "pricing", "review", "market"]:
+            row = evidence(
+                f"{name}-{category}",
+                name,
+                category,
+                excerpt="企业套餐支持角色管理与审计日志。" * 150,
+            )
+            row["url"] += "/" + "public-document-" * 16
+            row["locator"].update(
+                url=row["url"],
+                kind=row["origin"],
+                search_query=f"{name} 产品功能与套餐权益 用户评价与适用场景 " * 5,
+                fetch_url=row["url"],
+                published_at="2026-11-29T00:00:00Z",
+                rejection_reason=None,
+            )
+            rows.append(row)
+    original = deepcopy(rows)
+
+    result = evidence_context(rows, "analyst", "企业套餐与审计日志")
+
+    assert {row["id"] for row in result} == {row["id"] for row in rows}
+    assert estimated_tokens(result) <= ROLE_TOKEN_BUDGETS["analyst"]
+    assert all(row["excerpt"] for row in result)
+    for selected in result:
+        source = next(row for row in original if row["id"] == selected["id"])
+        assert selected["url"] == source["url"]
+        assert selected["source_id"] == source["source_id"]
+        assert selected["locator"]["competitor_name"] == source["locator"]["competitor_name"]
+        assert selected["locator"]["published_at"] == source["locator"]["published_at"]
+        assert not {"url", "kind", "search_query", "fetch_url", "rejection_reason"} & set(
+            selected["locator"]
+        )
+    assert rows == original
 
 
 def test_budget_controls_selection_without_a_fixed_row_count():
@@ -185,6 +229,32 @@ def test_invalid_or_missing_dates_do_not_override_native_quality_or_change_origi
 def test_impossible_coverage_budget_raises_instead_of_dropping_a_group():
     with pytest.raises(ValueError, match="evidence_context_budget"):
         evidence_context([evidence("a", "Alpha"), evidence("b", "Beta")], "analyst", budget=1)
+
+
+def test_reviewer_keeps_each_cited_source_even_when_they_share_one_product_category():
+    rows = [
+        evidence(str(i), excerpt="Relevant qualitative workflow evidence. " * 150)
+        for i in range(20)
+    ]
+    original = deepcopy(rows)
+    result = evidence_context(rows, "reviewer", "workflow", budget=6000)
+    assert {row["id"] for row in result} == {row["id"] for row in rows}
+    assert all(row["excerpt"] for row in result)
+    assert estimated_tokens(result) <= 6000
+    assert rows == original
+
+
+def test_reviewer_extracts_the_passage_for_the_specific_cited_fact():
+    quote = "离职前支持导出个人资料并确认文件归属"
+    rows = [evidence("late", excerpt="Unrelated introduction. " * 500 + quote)]
+    original = deepcopy(rows)
+    queries = review_reference_queries(
+        {"sections": [{"narrative": [{"statement": quote, "evidence_ids": ["late"]}]}]}
+    )
+    result = evidence_context(rows, "reviewer", "workspace", budget=600, reference_queries=queries)
+    assert quote in result[0]["excerpt"]
+    assert result[0]["id"] == "late"
+    assert rows == original
 
 
 @pytest.mark.parametrize("budget", [0, -1])

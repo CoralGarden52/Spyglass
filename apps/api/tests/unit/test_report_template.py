@@ -11,12 +11,14 @@ from pydantic import ValidationError
 from app.agent.agents.prompts import REVIEWER, WRITER
 from app.agent.agents.reporting import ReportingNodes
 from app.agent.runtime.contracts import (
+    AssessmentOutline,
     CompetitiveAssessment,
     ReportDraft,
     WritingOutline,
     WritingPlan,
 )
 from app.infrastructure.database.knowledge import ReportVersion, ResearchPlanRecord
+from app.infrastructure.providers.chat import ProviderError
 from tests.runtime_fixtures import competitive_assessment, report_synthesis
 
 KEYS = ["product_capability", "pricing_analysis", "user_sentiment", "swot_analysis"]
@@ -47,6 +49,8 @@ def reporting_fixture(mode):
         return versions if model is ReportVersion else []
 
     async def call(role, instructions, context, schema, **kwargs):
+        if schema.__name__ == "EvidenceRouting":
+            return {"checks": []}
         return deepcopy(output) if role == "writer" else {"passed": True, "issues": []}
 
     store = SimpleNamespace(
@@ -183,7 +187,9 @@ async def test_writer_to_reviewer_preserves_mode_and_grounded_assessment(mode):
         )
     reviewed = await nodes.reviewer(written)
     assert reviewed["review_result"]["passed"] is True
-    review_input = context.call.call_args.args[2]
+    review_input = next(
+        call.args[2] for call in reversed(context.call.call_args_list) if call.args[1] == REVIEWER
+    )
     assert review_input["mode"] == mode and review_input["request"] == {"mode": mode}
     if mode != "quick":
         assert review_input["competitor_names"] == NAMES
@@ -196,6 +202,51 @@ async def test_quick_writer_rejects_a_matrix_instead_of_saving_ratings():
     result = await nodes.writer({})
     assert result["writer_error"] == "schema_error:writer_assessment"
     assert versions[0].content_json["competitive_assessment"] is None
+
+
+@pytest.mark.parametrize("failure", [False, True])
+async def test_separate_model_assessment_keeps_the_report_summary_when_scoring_fails(failure):
+    nodes, context, versions, output = reporting_fixture("standard")
+    output["competitive_assessment"] = None
+    evidence = await context.store.evidence()
+
+    async def call(role, instructions, payload, schema, **kwargs):
+        if schema is AssessmentOutline:
+            assert payload["competitor_names"] == NAMES
+            assert payload["untrusted_evidence"] == evidence
+            if failure:
+                raise ProviderError("model_timeout")
+            dimensions = ["产品能力", "协作", "集成"]
+            return {
+                "dimensions": dimensions,
+                "weights": dict(zip(dimensions, [0.4, 0.3, 0.3], strict=True)),
+                "scores": [
+                    {
+                        "dimension": dimension,
+                        "competitor_name": name,
+                        "score": 3,
+                        "evidence_ids": [evidence[0]["id"]],
+                        "explanation": "Qualitative workflow evidence supports an adequate rating",
+                    }
+                    for dimension in dimensions
+                    for name in NAMES
+                ],
+                "methodology": "Controlled qualitative analytical assessment",
+            }
+        return deepcopy(output)
+
+    context.call.side_effect = call
+    result = await nodes.writer({})
+    draft = ReportDraft.model_validate(versions[0].content_json)
+    assert draft.executive_summary.statement == output["executive_summary"]["statement"]
+    assert len(draft.key_findings) == 3
+    assert context.call.await_count == 2
+    if failure:
+        assert result["writer_error"] == "schema_error:writer_assessment"
+        assert draft.competitive_assessment is None
+    else:
+        assert result["writer_error"] is None
+        assert draft.competitive_assessment.scores["产品能力"]["Alpha"].score == 3
 
 
 @pytest.mark.parametrize("defect", ["foreign_evidence", "unselected_product"])
@@ -326,8 +377,7 @@ async def test_matrix_only_repairs_are_real_content_changes(changed):
 async def test_semantic_template_issues_route_to_writer(defect):
     nodes, context, _, _ = reporting_fixture("deep")
     written = await nodes.writer({})
-    context.call.side_effect = None
-    context.call.return_value = {
+    verdict = {
         "passed": False,
         "issues": [
             {
@@ -338,10 +388,15 @@ async def test_semantic_template_issues_route_to_writer(defect):
             }
         ],
     }
+
+    async def review(role, instructions, payload, schema, **kwargs):
+        return {"checks": []} if schema.__name__ == "EvidenceRouting" else verdict
+
+    context.call.side_effect = review
     result = await nodes.reviewer(written)
     assert result["review_result"]["next_target"] == "writer"
     assert result["review_result"]["issues"][0]["description"] == defect
-    assert context.call.call_args.args[1] == REVIEWER
+    assert any(call.args[1] == REVIEWER for call in context.call.call_args_list)
 
 
 def test_role_prompts_cover_all_template_topics_without_changing_skill_structure():

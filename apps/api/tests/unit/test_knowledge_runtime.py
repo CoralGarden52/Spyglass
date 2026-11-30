@@ -34,6 +34,7 @@ def test_startup_shares_http_client_sessions_and_knowledge(monkeypatch):
         sessions=MagicMock(),
         check_migration=AsyncMock(side_effect=RuntimeError("isolated test")),
         close=AsyncMock(),
+        redis=AsyncMock(),
     )
     monkeypatch.setattr(main, "Resources", lambda _: resources)
     app = main.create_app(
@@ -47,6 +48,7 @@ def test_startup_shares_http_client_sessions_and_knowledge(monkeypatch):
     )
     with TestClient(app):
         runner = app.state.executor.runner
+        assert runner.tools.search_admission.redis is resources.redis
         knowledge = runner.tools.knowledge
         assert knowledge.sessions is resources.sessions
         assert knowledge.embedding.client is runner.tools.client is runner.model.client
@@ -427,7 +429,12 @@ async def test_writer_ingests_saved_version_and_all_report_prose_without_blockin
         ),
     )
     result = await ReportingNodes(context, 2).writer({})
-    assert result == {"report_draft_id": str(report_id), "writer_error": None, "report_version": 7}
+    assert result == {
+        "report_draft_id": str(report_id),
+        "writer_error": None,
+        "writer_feedback": [],
+        "report_version": 7,
+    }
     args, kwargs = knowledge.ingest.await_args
     assert args[0] == tenant
     assert "Narrative body" in args[1] and "Claim body" in args[1]

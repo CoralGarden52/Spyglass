@@ -352,6 +352,7 @@ def test_startup_shares_registry_and_only_registers_explicit_consumers(monkeypat
         sessions=MagicMock(),
         check_migration=AsyncMock(side_effect=RuntimeError("fixture")),
         close=AsyncMock(),
+        redis=AsyncMock(),
     )
     monkeypatch.setattr(main, "Resources", lambda _: resources)
     hooks = HookRegistry()

@@ -45,6 +45,7 @@ describe('structured report charts', () => {
   test('renders overlaid evidence-based radar and scatter, with keyboard-readable weights', () => {
     const { container } = render(<ReportCharts report={scoredReport()} />);
     expect(screen.getByRole('img', { name: /雷达图/ })).toBeInTheDocument();
+    expect(screen.getByText(/模型分析评分 0–5，依据检索内容评定/)).toBeInTheDocument();
     expect(container.querySelectorAll('[data-chart-series]')).toHaveLength(2);
     expect(container.querySelectorAll('[data-chart-point]')).toHaveLength(2);
     fireEvent.click(screen.getByText('查看评分与权重'));

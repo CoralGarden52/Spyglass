@@ -140,9 +140,62 @@ export function documentForReport(report: ReportData, linkToSources = false): JS
             `预期改善：${action.expected_impact}；观察指标：${action.success_metric}；投入取舍：${action.tradeoff}`,
             action.evidence_ids,
           ),
+          ...(action.owner_role && action.time_horizon && action.validation_plan
+            ? [
+                paragraph(
+                  `建议负责：${action.owner_role}；建议阶段：${action.time_horizon}；验证方案：${action.validation_plan}`,
+                ),
+              ]
+            : []),
         ],
       })),
     });
+  }
+  const scope = report.content.research_scope;
+  const frame = report.content.decision_frame;
+  if (scope || frame) {
+    content.push({
+      type: 'heading',
+      attrs: { level: 2, anchor: 'report-section-decision-frame' },
+      content: [text('研究范围与比较口径')],
+    });
+    if (scope)
+      content.push(
+        paragraph(
+          `${scope.scope_type === 'product' ? '目标产品' : '研究主题'}：${scope.subject}；市场：${scope.market}；用户：${scope.target_user}；视角：${scope.perspective}；资料时效：${scope.freshness}`,
+        ),
+      );
+    if (frame) {
+      content.push(paragraph(`研究问题：${frame.research_question}`));
+      content.push(paragraph(`比较口径：${frame.comparison_basis}`));
+      const relationships = {
+        focal: '目标产品',
+        direct: '直接竞品',
+        indirect: '间接竞品',
+        substitute: '替代方案',
+      };
+      content.push(
+        table(
+          ['产品', '竞争关系', '入选理由'],
+          frame.competitor_selection.map((item) => [
+            item.competitor_name,
+            relationships[item.relationship],
+            citedParagraph(item.rationale, item.evidence_ids),
+          ]),
+        ),
+      );
+      content.push({ type: 'heading', attrs: { level: 3 }, content: [text('场景化竞争判断')] });
+      for (const item of frame.scenario_decisions) {
+        content.push(
+          paragraph(
+            `${item.scenario} · ${item.target_user} · 优先考虑：${item.preferred_products.join('、')}`,
+          ),
+        );
+        content.push(
+          citedParagraph(`${item.rationale}；取舍：${item.tradeoff}`, item.evidence_ids),
+        );
+      }
+    }
   }
   for (const section of report.content.sections) {
     content.push({
@@ -181,7 +234,9 @@ export function documentForReport(report: ReportData, linkToSources = false): JS
       content.push(citedParagraph(item.statement, item.evidence_ids));
       covered.add(item.statement);
     }
-    for (const claim of section.claims.filter((item) => !covered.has(item.statement))) {
+    for (const claim of section.claims.filter(
+      (item) => !covered.has(item.statement) && item.status !== 'insufficient_evidence',
+    )) {
       content.push({
         type: 'paragraph',
         content: [text(claim.statement), ...citations(claim.evidence_ids)],
@@ -193,7 +248,9 @@ export function documentForReport(report: ReportData, linkToSources = false): JS
       !!section.pricing_comparison?.length,
       !!report.content.actions?.length,
     );
-    const features = rows(analysis.features);
+    const features = rows(analysis.features).filter(
+      (item) => item.evidence_status !== 'insufficient_evidence',
+    );
     if (features.length)
       content.push(
         table(
@@ -205,7 +262,9 @@ export function documentForReport(report: ReportData, linkToSources = false): JS
           ]),
         ),
       );
-    const plans = rows(analysis.plans);
+    const plans = rows(analysis.plans).filter(
+      (item) => item.evidence_status !== 'insufficient_evidence',
+    );
     if (plans.length)
       content.push(
         table(
@@ -256,11 +315,11 @@ export function documentForReport(report: ReportData, linkToSources = false): JS
       risks: '风险',
       recommendations: '行动建议',
     };
-    let groupCount = 0;
     for (const [key, label] of Object.entries(groups)) {
-      const items = rows(analysis[key]);
+      const items = rows(analysis[key]).filter(
+        (item) => item.evidence_status !== 'insufficient_evidence',
+      );
       if (!items.length) continue;
-      groupCount += items.length;
       content.push({ type: 'heading', attrs: { level: 3 }, content: [text(label)] });
       content.push({
         type: 'bulletList',
@@ -270,18 +329,6 @@ export function documentForReport(report: ReportData, linkToSources = false): JS
         })),
       });
     }
-    if (
-      !comparison?.rows.length &&
-      !section.narrative?.length &&
-      !section.claims.length &&
-      !features.length &&
-      !plans.length &&
-      !reviews.length &&
-      !groupCount
-    ) {
-      content.push(paragraph('本节未检索到相关资料。'));
-    }
-    for (const note of new Set(section.limitations)) content.push(paragraph(note));
   }
   if (report.references?.length) {
     content.push({ type: 'heading', attrs: { level: 2 }, content: [text('参考来源')] });

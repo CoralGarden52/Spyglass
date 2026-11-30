@@ -136,11 +136,11 @@ class ChatProvider:
         self, response: httpx.Response, call: ModelInput, streaming: bool
     ) -> dict[str, Any]:
         decoder = codecs.getincrementaldecoder("utf-8")()
-        pending, content, size = "", [], 0
+        pending, content, size, content_size = "", [], 0, 0
         usage, model, finish_reason = None, self.model, None
 
         async def consume(line: str) -> None:
-            nonlocal usage, model, finish_reason
+            nonlocal usage, model, finish_reason, content_size
             if not line.startswith("data:") or line[5:].strip() == "[DONE]":
                 return
             frame = json.loads(line[5:])
@@ -151,6 +151,9 @@ class ChatProvider:
                 if delta:
                     if not isinstance(delta, str):
                         raise TypeError("model_delta_must_be_text")
+                    content_size += len(delta.encode("utf-8"))
+                    if content_size > 2_000_000:
+                        raise ProviderError("response_too_large")
                     content.append(delta)
                     if call.on_delta is not None:
                         await call.on_delta(delta)
@@ -159,12 +162,15 @@ class ChatProvider:
 
         async for part in response.aiter_bytes():
             size += len(part)
-            if size > 2_000_000:
-                raise ProviderError("response_too_large")
             pending += decoder.decode(part)
             # Some compatible gateways omit the SSE Content-Type header.
             if not streaming:
                 streaming = pending.lstrip().startswith("data:")
+            # Per-token SSE envelopes can dwarf the actual JSON report.
+            if size > (8_000_000 if streaming else 2_000_000) or (
+                streaming and len(pending.encode("utf-8")) >= 2_000_000 and "\n" not in pending
+            ):
+                raise ProviderError("response_too_large")
             if streaming:
                 lines = pending.replace("\r", "\n").split("\n")
                 pending = lines.pop()

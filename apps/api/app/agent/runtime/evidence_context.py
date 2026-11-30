@@ -8,6 +8,69 @@ from typing import Any
 from app.agent.runtime.contracts import ROLE_TOKEN_BUDGETS, Role
 from app.infrastructure.chunking import chunk_text
 
+REVIEW_EVIDENCE_TOKENS = 12_000
+
+
+class EvidenceContextBudgetError(ValueError):
+    """Required evidence metadata cannot fit the model's evidence allocation."""
+
+
+def _context_row(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        **row,
+        "locator": {
+            key: value
+            for key, value in (row.get("locator") or {}).items()
+            if key not in {"url", "kind", "search_query", "fetch_url", "rejection_reason"}
+        },
+    }
+
+
+def review_evidence_batches(rows: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """Reserve metadata and a short extract for every source, without dropping IDs."""
+    limit = REVIEW_EVIDENCE_TOKENS * 3 - 2
+    batches: list[list[dict[str, Any]]] = [[]]
+    used = 0
+    for row in rows:
+        end = len(str(row["excerpt"]))
+        cost = (
+            _row_bytes(
+                {
+                    **_context_row(row),
+                    "excerpt": "",
+                    "context_excerpt_compressed": True,
+                    "context_excerpt_spans": [{"start": end, "end": end}],
+                }
+            )
+            + 80 * 6
+        )  # A JSON-escaped character takes at most six UTF-8 bytes.
+        if cost > limit:
+            raise EvidenceContextBudgetError("evidence_context_budget_insufficient_for_coverage")
+        if used + cost > limit:
+            batches.append([])
+            used = 0
+        batches[-1].append(row)
+        used += cost
+    return batches
+
+
+def review_reference_queries(report: dict[str, Any]) -> dict[str, str]:
+    queries: dict[str, list[str]] = {}
+
+    def visit(value: Any) -> None:
+        if isinstance(value, dict):
+            text = " ".join(item for item in value.values() if isinstance(item, str))
+            for ref in value.get("evidence_ids", []):
+                queries.setdefault(str(ref), []).append(text)
+            for child in value.values():
+                visit(child)
+        elif isinstance(value, list):
+            for child in value:
+                visit(child)
+
+    visit(report)
+    return {ref: " ".join(texts) for ref, texts in queries.items()}
+
 
 def _terms(text: str) -> set[str]:
     """Case-fold words and use Han bigrams without a tokenizer/model dependency."""
@@ -112,40 +175,56 @@ def _compress(
 
 
 def evidence_context(
-    rows: list[dict[str, Any]], role: Role, query: str = "", budget: int | None = None
+    rows: list[dict[str, Any]],
+    role: Role,
+    query: str = "",
+    budget: int | None = None,
+    reference_queries: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Cover every group, then spend remaining estimated tokens in relevance order.
 
     Budget covers the serialized evidence list (UTF-8 bytes / 3), not the full prompt
-    or output. It defaults to the role's token allocation. If even group metadata
+    or output. Review uses a separate input allocation to cover all cited sources.
+    If even group metadata
     and one-character extracts cannot fit, fail explicitly instead of losing coverage.
     """
-    tokens = ROLE_TOKEN_BUDGETS[role] if budget is None else budget
+    default_tokens = REVIEW_EVIDENCE_TOKENS if role == "reviewer" else ROLE_TOKEN_BUDGETS[role]
+    tokens = default_tokens if budget is None else budget
     if tokens <= 0:
         raise ValueError("evidence_context_budget_must_be_positive")
+    # URL and origin already live on the row; search/fetch bookkeeping stays in storage.
     eligible = [
-        row for row in rows if role != "normalizer" or row.get("category") in {"review", "product"}
+        _context_row(row)
+        for row in rows
+        if role != "normalizer" or row.get("category") in {"review", "product"}
     ]
     if not eligible:
         return []
     terms = _terms(query)
+    row_terms = {ref: terms | _terms(text) for ref, text in (reference_queries or {}).items()}
     newest = max((date for row in eligible if (date := _published(row)) is not None), default=None)
     ranked = sorted(eligible, key=lambda row: (-_score(row, terms, newest), str(row["id"])))
     groups: dict[tuple[str, str], dict[str, Any]] = {}
     for row in ranked:
         name = str((row.get("locator") or {}).get("competitor_name") or "")
-        groups.setdefault((name, str(row.get("category", ""))), row)
+        # Every row given to Reviewer is cited; another source in the same product
+        # category cannot stand in for the exact source of a claim.
+        group = (str(row["id"]), "") if role == "reviewer" else (name, str(row.get("category", "")))
+        groups.setdefault(group, row)
 
     remaining = tokens * 3 - 2  # JSON list brackets; each row cost includes its separator.
     minimum_chars = 80
     while True:
-        minimum = [_compress(row, terms, minimum_chars) for row in groups.values()]
+        minimum = [
+            _compress(row, row_terms.get(str(row["id"]), terms), minimum_chars)
+            for row in groups.values()
+        ]
         assert all(row is not None for row in minimum)
         reserved = sum(_row_bytes(row) for row in minimum if row is not None)
         if reserved <= remaining:
             break
         if minimum_chars == 1:
-            raise ValueError("evidence_context_budget_insufficient_for_coverage")
+            raise EvidenceContextBudgetError("evidence_context_budget_insufficient_for_coverage")
         minimum_chars = max(1, minimum_chars // 2)
 
     selected: dict[str, dict[str, Any]] = {}
@@ -158,7 +237,7 @@ def evidence_context(
         key = str(row["id"])
         previous = selected.get(key)
         allowance = remaining + (_row_bytes(previous) if previous is not None else 0)
-        expanded = _compress(row, terms, max_bytes=allowance)
+        expanded = _compress(row, row_terms.get(key, terms), max_bytes=allowance)
         if expanded is not None:
             selected[key] = expanded
             remaining = allowance - _row_bytes(expanded)

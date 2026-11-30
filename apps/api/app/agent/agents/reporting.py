@@ -5,11 +5,17 @@ from uuid import UUID
 
 from pydantic import ValidationError
 
-from app.agent.agents.prompts import PROMPT_VERSION, REVIEWER, WRITER
+from app.agent.agents.decision_quality import decision_issues
+from app.agent.agents.evidence_routing import route_evidence_issues
+from app.agent.agents.gap_searches import unresolved_gap_issues
+from app.agent.agents.prompts import ASSESSOR, PROMPT_VERSION, REVIEWER, WRITER
+from app.agent.agents.queries import search_budget
 from app.agent.runtime.context import NodeContext
 from app.agent.runtime.contracts import (
+    AssessmentOutline,
     CompetitiveAssessment,
     Issue,
+    OutlineSection,
     PricingComparison,
     ReportAction,
     ReportClaim,
@@ -24,11 +30,43 @@ from app.agent.runtime.contracts import (
 )
 from app.agent.runtime.sentiment import aggregate_reviews
 from app.agent.runtime.state import ResearchState
+from app.domain.report_presentation import build_comparisons
+from app.domain.research_brief import ResearchBrief
+from app.infrastructure.database.events import ToolCall
 from app.infrastructure.database.knowledge import ReportVersion, ResearchPlanRecord, ReviewSample
 from app.infrastructure.providers.chat import ProviderError
 from app.infrastructure.research_store import digest
 
 logger = logging.getLogger(__name__)
+
+
+def comparison_issues(draft: ReportDraft, names: list[str]) -> list[Issue]:
+    issues = []
+    for table in build_comparisons(draft, names):
+        if table.skill_id == "user_sentiment":
+            continue
+        gaps = [
+            row.dimension
+            + "："
+            + "、".join(name for name, cell in zip(names, row.cells, strict=True) if not cell)
+            for row in table.rows
+            if any(not cell for cell in row.cells)
+        ]
+        if gaps:
+            issues.append(
+                Issue(
+                    type="schema_error",
+                    target="analyst",
+                    skill_id=table.skill_id,
+                    description="横向比较遗漏产品单元格：" + "；".join(gaps),
+                    repair_request=(
+                        "统一比较维度，先用已有定性证据逐产品补齐分析。确无相关资料时单元格写"
+                        "—，使用 insufficient_evidence 和空引用，具体缺口仅记入内部 limitations；"
+                        "不得编造事实、判为不支持或在正文解释检索缺失。"
+                    ),
+                )
+            )
+    return issues
 
 
 def assessment_issues(
@@ -135,6 +173,7 @@ class ReportingNodes:
             key_findings=plan.key_findings if plan else [],
             actions=plan.actions if plan else [],
             competitive_assessment=plan.competitive_assessment if plan else None,
+            decision_frame=plan.decision_frame if plan else None,
         )
 
     async def writer(self, state: ResearchState) -> ResearchState:
@@ -149,6 +188,7 @@ class ReportingNodes:
         mode = request.get("mode", "standard")
         plan = None
         writer_error = None
+        feedback: list[str] = []
         try:
             raw = await self.c.call(
                 "writer",
@@ -159,6 +199,17 @@ class ReportingNodes:
                     "request": request,
                     "mode": mode,
                     "competitor_names": names,
+                    "required_sections": list(artifacts),
+                    "required_pricing_products": list(
+                        dict.fromkeys(
+                            item["competitor_name"]
+                            for item in artifacts["pricing_analysis"].payload.get("plans", [])
+                            if item.get("competitor_name") in names and item.get("evidence_ids")
+                        )
+                    )
+                    if "pricing_analysis" in artifacts
+                    else [],
+                    "validation_feedback": state.get("writer_feedback", []),
                     "repair": state.get("review_result"),
                 },
                 WritingOutline,
@@ -168,21 +219,43 @@ class ReportingNodes:
             selected = {s.skill_id for s in outline.sections}
             expected = set(artifacts)
             if selected != expected or len(outline.sections) != len(expected):
-                raise ProviderError("schema_error:writer_references")
+                feedback.append(
+                    "sections 必须恰好覆盖 required_sections，不得缺漏、重复或增加 Skill"
+                )
+                outline.sections = [
+                    next(
+                        (section for section in outline.sections if section.skill_id == key),
+                        OutlineSection(skill_id=key, narrative=[]),
+                    )
+                    for key in artifacts
+                ]
             valid = {UUID(e["id"]) for e in evidence}
             if outline.competitive_assessment is not None and assessment_issues(
                 outline.competitive_assessment, mode, names, {str(ref) for ref in valid}
             ):
-                raise ProviderError("schema_error:writer_assessment")
+                outline.competitive_assessment = None
+                writer_error = "schema_error:writer_assessment"
+                feedback.append("competitive_assessment 必须覆盖本轮全部产品并使用本轮有效证据")
             if any(c["evidence_ids"] for c in claims) and outline.executive_summary is None:
-                raise ProviderError("schema_error:writer_references")
-            synthesis: list[ReportAction | ReportParagraph | PricingComparison] = [
-                *outline.key_findings,
-                *outline.actions,
-            ]
-            if outline.executive_summary:
-                synthesis.append(outline.executive_summary)
+                feedback.append("已有证据，必须生成有引用的 executive_summary")
+
+            def grounded(item: ReportAction | ReportParagraph | PricingComparison) -> bool:
+                if any(ref not in valid for ref in item.evidence_ids):
+                    feedback.append(
+                        "删除了含无效 Evidence UUID 的条目，须从本轮证据复制完整引用后重写"
+                    )
+                    return False
+                return True
+
+            if outline.executive_summary and not grounded(outline.executive_summary):
+                outline.executive_summary = None
+            outline.key_findings = [item for item in outline.key_findings if grounded(item)]
+            outline.actions = [item for item in outline.actions if grounded(item)]
             for section in outline.sections:
+                section.narrative = [item for item in section.narrative if grounded(item)]
+                section.pricing_comparison = [
+                    item for item in section.pricing_comparison if grounded(item)
+                ]
                 pricing_names = [p.competitor_name for p in section.pricing_comparison]
                 priced_products = {
                     item["competitor_name"]
@@ -195,25 +268,27 @@ class ReportingNodes:
                     (pricing_names and section.skill_id != "pricing_analysis")
                     or len(pricing_names) != len(set(pricing_names))
                     or any(name not in names for name in pricing_names)
-                    or priced_products - set(pricing_names)
                 ):
-                    raise ProviderError("schema_error:writer_references")
-            if any(
-                ref not in valid
-                for item in [
-                    *synthesis,
-                    *(p for s in outline.sections for p in s.narrative),
-                    *(p for s in outline.sections for p in s.pricing_comparison),
-                ]
-                for ref in item.evidence_ids
-            ):
-                raise ProviderError("schema_error:writer_references")
+                    section.pricing_comparison = []
+                    feedback.append(
+                        "仅 pricing_analysis 可输出定价比较，产品名须来自确认名单且不能重复"
+                    )
+                missing_prices = priced_products - {
+                    item.competitor_name for item in section.pricing_comparison
+                }
+                if missing_prices:
+                    feedback.append(
+                        "定价比较缺少已有证据的产品：" + "、".join(sorted(missing_prices))
+                    )
+            if feedback:
+                writer_error = writer_error or "schema_error:writer_references"
             plan = WritingPlan(
                 title=outline.title,
                 executive_summary=outline.executive_summary,
                 key_findings=outline.key_findings,
                 actions=outline.actions,
                 competitive_assessment=outline.competitive_assessment,
+                decision_frame=outline.decision_frame,
                 sections=[
                     SectionPlan(
                         skill_id=s.skill_id,
@@ -224,14 +299,49 @@ class ReportingNodes:
                     for s in outline.sections
                 ],
             )
-        except ValidationError:
+        except ValidationError as exc:
             plan = None
             writer_error = "schema_error:writer_references"
+            feedback.extend("Schema 字段错误：" + str(error["loc"]) for error in exc.errors())
         except ProviderError as exc:
             # Honest structural readback; never fabricate missing prose or analysis.
             plan = None
             writer_error = str(exc)
+            feedback.append(str(exc))
         draft = await self.build_draft(plan)
+        if request.get("research_brief") is not None:
+            draft.research_scope = ResearchBrief.model_validate(request["research_brief"])
+        if (
+            plan is not None
+            and draft.competitive_assessment is None
+            and mode != "quick"
+            and names
+            and evidence
+            and writer_error != "schema_error:writer_assessment"
+        ):
+            try:
+                raw_assessment = await self.c.call(
+                    "writer",
+                    ASSESSOR,
+                    {
+                        "artifacts": {key: value.payload for key, value in artifacts.items()},
+                        "untrusted_evidence": evidence,
+                        "request": request,
+                        "mode": mode,
+                        "competitor_names": names,
+                        "validation_feedback": state.get("writer_feedback", []),
+                    },
+                    AssessmentOutline,
+                    version="assessment-" + PROMPT_VERSION,
+                )
+                assessment = AssessmentOutline.model_validate(raw_assessment).as_assessment()
+                if assessment_issues(assessment, mode, names, {e["id"] for e in evidence}):
+                    raise ProviderError("schema_error:writer_assessment")
+                draft.competitive_assessment = assessment
+            except (ProviderError, ValidationError) as exc:
+                writer_error = writer_error or "schema_error:writer_assessment"
+                detail = str(exc) if isinstance(exc, ProviderError) else str(exc.errors()[0]["loc"])
+                feedback.append("独立评分未通过校验：" + detail)
         report_id = await self.c.store.save_report(draft, state.get("review_count", 0))
         versions = await self.c.store.rows(ReportVersion)
         version = max(v.version for v in versions)
@@ -272,6 +382,7 @@ class ReportingNodes:
         return {
             "report_draft_id": str(report_id),
             "writer_error": writer_error,
+            "writer_feedback": list(dict.fromkeys(feedback)),
             "report_version": version,
         }
 
@@ -318,13 +429,17 @@ class ReportingNodes:
             )
         else:
             issues.extend(assessment_issues(draft.competitive_assessment, mode, names, valid))
+        issues.extend(comparison_issues(draft, names))
+        if mode != "quick" and valid:
+            issues.extend(decision_issues(draft, names, valid))
         if state.get("writer_error"):
             issues.append(
                 Issue(
                     type="schema_error",
                     target="writer",
                     description="Writer 的报告章节、正文或引用不符合 Schema",
-                    repair_request="保留全部技能章节，基于本次检索证据重写正文并修正引用",
+                    repair_request="保留已有效的结论和正文，修复："
+                    + "；".join(state.get("writer_feedback") or [str(state["writer_error"])]),
                 )
             )
         for key, artifact in artifacts.items():
@@ -495,6 +610,13 @@ class ReportingNodes:
                 for cell in row.values()
                 for ref in cell.evidence_ids
             )
+        if draft.decision_frame:
+            cited.update(str(ref) for ref in draft.decision_frame.evidence_ids)
+        searches = [
+            call
+            for call in await self.c.store.rows(ToolCall)
+            if call.tool_name == "deepseek_search"
+        ]
         try:
             verdict = ReviewVerdict.model_validate(
                 await self.c.call(
@@ -510,6 +632,17 @@ class ReportingNodes:
                         "sentiment_reviews": observations,
                         "untrusted_evidence": [e for e in evidence if e["id"] in cited],
                         "prior_review": state.get("review_result"),
+                        "search_policy": search_budget(
+                            mode, {call.idempotency_key for call in searches}
+                        ),
+                        "search_history": [
+                            {
+                                "query": call.args_redacted_json["query"],
+                                "status": call.status,
+                                "idempotency_key": call.idempotency_key,
+                            }
+                            for call in searches
+                        ],
                     },
                     ReviewVerdict,
                     version="reviewer-" + PROMPT_VERSION,
@@ -522,7 +655,7 @@ class ReportingNodes:
                         type="schema_error",
                         target="writer",
                         description="Reviewer 拒绝通过但未给出可执行问题",
-                        repair_request="重新组织报告并保留数据不足说明",
+                        repair_request="重新组织报告，具体证据缺口仅保留在内部 limitations 与状态",
                     )
                 )
         except ProviderError:
@@ -532,6 +665,30 @@ class ReportingNodes:
                     target="writer",
                     description="Reviewer 调用失败或输出无效，未完成质量确认",
                     repair_request="保留报告并重新执行审查",
+                )
+            )
+        for issue in unresolved_gap_issues(
+            state.get("review_result") or {}, draft, evidence, searches
+        ):
+            if not any(existing.search_gap == issue.search_gap for existing in issues):
+                issues.append(issue)
+        try:
+            issues = await route_evidence_issues(
+                self.c, draft, names, evidence, issues, searches, mode
+            )
+        except ProviderError as exc:
+            issues = [
+                issue.model_copy(update={"target": "analyst"})
+                if issue.target == "collector"
+                else issue
+                for issue in issues
+            ]
+            issues.append(
+                Issue(
+                    type="schema_error",
+                    target="writer",
+                    description=f"证据可用性核对失败：{exc}",
+                    repair_request="保留报告与已有证据，重新核对必选内容的证据可用性",
                 )
             )
         count = state.get("review_count", 0) + 1
@@ -545,6 +702,12 @@ class ReportingNodes:
                 else None,
                 "key_findings": [p.model_dump(mode="json") for p in draft.key_findings],
                 "actions": [a.model_dump(mode="json") for a in draft.actions],
+                "decision_frame": draft.decision_frame.model_dump(mode="json")
+                if draft.decision_frame
+                else None,
+                "research_scope": draft.research_scope.model_dump(mode="json")
+                if draft.research_scope
+                else None,
                 "competitive_assessment": content.get("competitive_assessment"),
                 "sections": [
                     {

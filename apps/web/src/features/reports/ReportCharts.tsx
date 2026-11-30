@@ -176,7 +176,7 @@ export function ReportCharts({ report }: { report: ReportData }) {
     <section className="report-charts" aria-label="报告图表">
       <h2>数据图表</h2>
       <p className="report-chart-mobile-hint">可横向滚动查看完整图表</p>
-      <Chart title="竞品能力雷达图" note="评分 0–5；缺失评分不补零，不连接不完整系列。">
+      <Chart title="竞品能力雷达图" note="模型分析评分 0–5，依据检索内容评定；缺失评分不补零。">
         {data &&
         data.dimensions.length >= 3 &&
         data.series.some((series) => series.values.some((score) => score !== null)) ? (

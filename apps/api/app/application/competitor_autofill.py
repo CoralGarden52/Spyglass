@@ -6,16 +6,19 @@ from contextlib import suppress
 from datetime import UTC, datetime
 from uuid import uuid5
 
+from pydantic import ValidationError
 from sqlalchemy import and_, func, or_, select, update
 
 from app.agent.runtime.contracts import ModelProvider
 from app.agent.tools.registry import ToolRegistry
 from app.application.auth import TenantContext, identity_view
+from app.application.competitor_insights import CompetitorInsightsService
 from app.application.competitor_overview import CompetitorOverviewService
 from app.domain.competitor_overview import OverviewRequest
 from app.domain.errors import DomainError
 from app.infrastructure.database.accounts import Tenant, TenantMember, User
 from app.infrastructure.database.workspace import CompetitorRecord
+from app.infrastructure.providers.chat import ProviderError
 from app.infrastructure.resources import Resources
 
 logger = logging.getLogger(__name__)
@@ -39,6 +42,8 @@ class CompetitorAutofill:
         while True:
             try:
                 processed = await self.process_one()
+                if not processed:
+                    processed = await self.process_insights_one()
             except Exception as exc:
                 # This is the background task boundary; never expose provider input or secrets.
                 logger.warning("Competitor autofill cycle failed: %s", type(exc).__name__)
@@ -158,6 +163,100 @@ class CompetitorAutofill:
                         update(CompetitorRecord)
                         .where(CompetitorRecord.id == record.id)
                         .values(overview_json=overview, updated_at=record.updated_at)
+                    )
+                    await db.commit()
+        return True
+
+    async def process_insights_one(self) -> bool:
+        async with self.resources.sessions() as db:
+            row = (
+                await db.execute(
+                    select(CompetitorRecord, User, Tenant, TenantMember)
+                    .join(Tenant, Tenant.id == CompetitorRecord.tenant_id)
+                    .join(User, User.id == Tenant.created_by)
+                    .join(
+                        TenantMember,
+                        (TenantMember.tenant_id == Tenant.id) & (TenantMember.user_id == User.id),
+                    )
+                    .where(
+                        User.status == "active",
+                        TenantMember.status == "active",
+                        CompetitorRecord.overview_json["insights_status"].as_string().is_(None),
+                        CompetitorRecord.overview_json["insights"]["competitor_name"]
+                        .as_string()
+                        .is_(None),
+                        CompetitorRecord.overview_json["autofill_status"]
+                        .as_string()
+                        .is_distinct_from("running"),
+                    )
+                    .order_by(CompetitorRecord.created_at, CompetitorRecord.id)
+                    .limit(1)
+                    .with_for_update(of=CompetitorRecord, skip_locked=True)
+                )
+            ).first()
+            if row is None:
+                return False
+            record, user, tenant, member = row
+            context = TenantContext(
+                session_id=uuid5(tenant.id, "competitor-insights"),
+                csrf_hash="",
+                identity=identity_view(user, tenant, member),
+            )
+            overview = {
+                "sources": [],
+                "field_sources": {},
+                "findings": [],
+                **(record.overview_json or {}),
+                "insights_status": "running",
+                "insights_attempted_at": datetime.now(UTC).isoformat(),
+            }
+            await db.execute(
+                update(CompetitorRecord)
+                .where(CompetitorRecord.id == record.id)
+                .values(overview_json=overview, updated_at=record.updated_at)
+            )
+            await db.commit()
+            competitor_id = record.id
+        status, error = "failed", "insights_interrupted"
+        errors = []
+        try:
+            async with self.resources.sessions() as db:
+                await CompetitorInsightsService(db, context, self.model, self.tools).fill(
+                    competitor_id
+                )
+            status, error = "completed", ""
+        except (DomainError, ProviderError, ValidationError) as exc:
+            error = exc.code if isinstance(exc, DomainError) else type(exc).__name__
+            if isinstance(exc, ValidationError):
+                errors = [
+                    {"field": list(issue["loc"]), "type": issue["type"]}
+                    for issue in exc.errors(include_input=False, include_context=False)
+                ]
+        finally:
+            # A durable claim prevents refreshes, restarts or other workers repeating a search.
+            async with self.resources.sessions() as db:
+                record = await db.scalar(
+                    select(CompetitorRecord)
+                    .where(
+                        CompetitorRecord.id == competitor_id,
+                        CompetitorRecord.tenant_id == context.tenant_id,
+                    )
+                    .with_for_update()
+                )
+                if record is not None:
+                    assert record.overview_json is not None
+                    await db.execute(
+                        update(CompetitorRecord)
+                        .where(CompetitorRecord.id == record.id)
+                        .values(
+                            overview_json={
+                                **record.overview_json,
+                                "insights_status": status,
+                                "insights_error": error,
+                                "insights_error_details": errors,
+                            },
+                            updated_at=record.updated_at,
+                        )
                     )
                     await db.commit()
         return True

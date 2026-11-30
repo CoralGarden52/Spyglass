@@ -40,6 +40,7 @@ def pricing(ref):
         "missing_summary",
         "missing_pricing",
         "finding",
+        "extra_section",
     ],
 )
 async def test_writer_preserves_grounded_decisions_and_rejects_invalid_synthesis(defect):
@@ -83,8 +84,10 @@ async def test_writer_preserves_grounded_decisions_and_rejects_invalid_synthesis
         ],
     ]
     output["sections"].extend({"skill_id": k, "narrative": []} for k in keys[1:])
+    if defect == "extra_section":
+        output["sections"].append({"skill_id": "executive_summary", "narrative": []})
     store = SimpleNamespace(
-        run=AsyncMock(return_value=SimpleNamespace(request_json={})),
+        run=AsyncMock(return_value=SimpleNamespace(request_json={"mode": "quick"})),
         artifacts=AsyncMock(
             return_value={
                 k: SimpleNamespace(
@@ -127,7 +130,22 @@ async def test_writer_preserves_grounded_decisions_and_rejects_invalid_synthesis
     assert draft.sections[0].analysis["plans"] == [original]
     if defect:
         assert result["writer_error"] == "schema_error:writer_references"
-        assert draft.executive_summary is None and draft.actions == []
+        assert result["writer_feedback"]
+        if defect in {"summary", "missing_summary"}:
+            assert draft.executive_summary is None
+        else:
+            assert draft.executive_summary.statement == output["executive_summary"]["statement"]
+        assert len(draft.actions) == (2 if defect == "action" else 3)
+        assert len(draft.key_findings) == (2 if defect == "finding" else 3)
+        assert all(item.evidence_ids == [ref] for item in [*draft.key_findings, *draft.actions])
+        if defect in {
+            "pricing",
+            "duplicate",
+            "unknown_product",
+            "missing_pricing",
+            "wrong_section",
+        }:
+            assert not draft.sections[0].pricing_comparison
     else:
         assert result["writer_error"] is None
         assert draft.executive_summary.statement == output["executive_summary"]["statement"]

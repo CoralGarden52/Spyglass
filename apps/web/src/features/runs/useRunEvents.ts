@@ -26,8 +26,13 @@ export function useRunEvents(runId: string | undefined, isActive: boolean, recon
     if (!runId || !ready || !isActive) return;
     const controller = new AbortController();
     const cursor = new EventCursor(runId);
-    for (const event of client.getQueryData<RunEvent[]>(['run-events', runId]) ?? [])
-      cursor.accept(event);
+    const history = client.getQueryData<RunEvent[]>(['run-events', runId]) ?? [];
+    for (const event of history) cursor.accept(event);
+    // Replayed lifecycle events are already behind the live cursor.
+    if (history.length) {
+      void client.invalidateQueries({ queryKey: ['run', runId] });
+      void client.invalidateQueries({ queryKey: ['thread-runs', history[0].thread_id] });
+    }
     let terminal = false;
     let retry: ReturnType<typeof setTimeout> | undefined;
     const connect = async (attempt: number) => {

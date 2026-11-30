@@ -49,6 +49,8 @@ class AnalysisNodes:
             if "analyst" not in skill["manifest"]["applies_to"]:
                 raise ProviderError("skill_role_rejected")
             evidence = await self.c.tool("evidence_search", {}, skill_id)
+            plans = await self.c.store.rows(ResearchPlanRecord)
+            names = plans[0].payload["competitor_names"] if plans else []
             common = {
                 "user_request": (run.request_json or {}).get("user_message", ""),
                 "competitor_ids": [UUID(i) for i in state.get("profile_ids", [])],
@@ -70,8 +72,6 @@ class AnalysisNodes:
             prior_knowledge = []
             try:
                 async with asyncio.timeout(5):
-                    plans = await self.c.store.rows(ResearchPlanRecord)
-                    names = plans[0].payload["competitor_names"] if plans else []
                     query = " ".join([skill["manifest"]["name"], *names, common["user_request"]])[
                         :400
                     ]
@@ -95,6 +95,7 @@ class AnalysisNodes:
                     "run_id": str(run.id),
                     "producer": "normalizer",
                     "skill_id": skill_id,
+                    "competitor_names": names,
                     "skill_input": handoff,
                     "config": skill["config"],
                     "untrusted_evidence": evidence,

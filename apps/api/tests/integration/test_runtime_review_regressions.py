@@ -51,15 +51,15 @@ def test_missing_reference_is_repaired_without_repeating_searches(api_client: Te
         assert result["status"] == "completed"
         assert model.calls["collector"] == 1
         assert model.calls["product_capability"] == 2
-        assert tools.search_count == 3
+        assert tools.search_count == 9
         assert result["repair_changed"] is True
         from app.infrastructure.database.knowledge import QualityReview
 
         reviews = await ResearchStore(
             api_client.app.state.resources.sessions, context, prepared.run_id
         ).rows(QualityReview)
-        assert reviews[0].payload["issues"][0]["type"] == "missing_evidence"
-        assert reviews[0].payload["next_target"] == "collector"
+        assert reviews[0].payload["issues"][0]["type"] == "unsupported_claim"
+        assert reviews[0].payload["next_target"] == "analyst"
 
     api_client.portal.call(exercise)
 
@@ -96,7 +96,7 @@ class MultiReviewModel(ControlledModel):
             reply.data["reviews"] = (
                 [] if self.drop and self.calls["user_sentiment"] > 1 else observations
             )
-        if call.role == "reviewer" and reply.data["issues"]:
+        if call.role == "reviewer" and reply.data.get("issues"):
             reply.data["issues"][0]["skill_id"] = "user_sentiment"
         return reply
 

@@ -5,7 +5,7 @@ import re
 from datetime import date, timedelta
 from typing import Literal
 
-from app.agent.runtime.contracts import CollectionPlan, SearchTask
+from app.agent.runtime.contracts import CollectionPlan, EvidenceGap, SearchTask
 from app.domain.research_brief import ResearchBrief
 
 CORE_CATEGORIES: tuple[Literal["product", "pricing", "review"], ...] = (
@@ -15,6 +15,30 @@ CORE_CATEGORIES: tuple[Literal["product", "pricing", "review"], ...] = (
 )
 MAX_SEARCHES = 120
 SEARCHES_PER_DIRECTION = {"quick": 1, "standard": 3, "deep": 5}
+
+
+def search_budget(mode: str, attempted: set[str]) -> dict[str, int]:
+    gap_limit = SEARCHES_PER_DIRECTION[mode]
+    initial = sum(key.startswith("search-direction:") for key in attempted)
+    gaps = sum(key.startswith("search-gap:") for key in attempted)
+    remaining = max(0, MAX_SEARCHES - initial - gaps)
+    return {
+        "max_total_searches": MAX_SEARCHES,
+        "max_initial_searches": MAX_SEARCHES - gap_limit,
+        "remaining_initial_searches": max(0, MAX_SEARCHES - gap_limit - initial),
+        "max_gap_searches": gap_limit,
+        "remaining_gap_searches": min(remaining, max(0, gap_limit - gaps)),
+        "remaining_search_budget": remaining,
+    }
+
+
+def gap_search_key(gap: EvidenceGap) -> str:
+    identity = "\0".join(
+        " ".join(value.casefold().split())
+        for value in (gap.competitor_name, gap.category, gap.missing_information)
+    )
+    # Replanning the same gap cannot repeat its paid search, even with different wording.
+    return "search-gap:" + hashlib.sha256(identity.encode()).hexdigest()
 
 
 def search_direction_key(task: SearchTask) -> str:
@@ -29,7 +53,7 @@ def search_direction_key(task: SearchTask) -> str:
 
 def scope_query(query: str, category: str, as_of: date, brief: ResearchBrief) -> str:
     query = re.sub(r"\b(?:after|before)\s*:\S+", "", query, flags=re.IGNORECASE)
-    context = [brief.domain[:32]]
+    context: list[str] = []
     if brief.market != "不限":
         context.append(brief.market)
     if brief.target_user != "不限":
@@ -43,6 +67,20 @@ def scope_query(query: str, category: str, as_of: date, brief: ResearchBrief) ->
     return " ".join(query.split())
 
 
+def normalize_query(
+    query: str, category: str, scenario: str, as_of: date, brief: ResearchBrief | None
+) -> str:
+    query = " ".join(query.split())
+    if brief is None and scenario == "ai_llm" and "ai software" not in query.casefold():
+        query += " AI software"
+    if brief is not None:
+        return scope_query(query, category, as_of, brief)
+    if category in {"review", "market"}:
+        query = re.sub(r"\bafter\s*:\S+", "", query, flags=re.IGNORECASE).strip()
+        query += " after:" + (as_of - timedelta(days=365)).isoformat()
+    return query
+
+
 def default_query(
     name: str,
     category: str,
@@ -52,7 +90,7 @@ def default_query(
     *,
     search_index: int = 0,
 ) -> str:
-    identity = "AI software" if scenario == "ai_llm" else "product"
+    identity = ("AI software" if scenario == "ai_llm" else "product") if brief is None else ""
     terms = {
         "product": "official features documentation",
         "pricing": "official pricing plans billing",
@@ -97,7 +135,7 @@ def default_query(
             term += " after:" + (as_of - timedelta(days=365)).isoformat()
     else:
         term = terms[category]
-    tail = " " + identity + " " + term
+    tail = (" " + identity if identity else "") + " " + term
     if brief is not None:
         tail = " " + scope_query(tail, category, as_of, brief)
     # Reserve the semantic suffix rather than truncating away the category/date.
@@ -128,14 +166,7 @@ def coverage_searches(
             if re.search(r"(?<!\w)" + re.escape(n) + r"(?!\w)", task.query, re.IGNORECASE)
         ]
         if len(matched) == 1:
-            query = " ".join(task.query.split())
-            if scenario == "ai_llm" and "ai software" not in query.casefold():
-                query += " AI software"
-            if brief is not None:
-                query = scope_query(query, task.category, as_of, brief)
-            elif task.category in {"review", "market"}:
-                query = re.sub(r"\bafter\s*:\S+", "", query, flags=re.IGNORECASE).strip()
-                query += " after:" + (as_of - timedelta(days=365)).isoformat()
+            query = normalize_query(task.query, task.category, scenario, as_of, brief)
             if len(query) > 128:
                 query = default_query(matched[0], task.category, scenario, as_of, brief)
             candidates.append(

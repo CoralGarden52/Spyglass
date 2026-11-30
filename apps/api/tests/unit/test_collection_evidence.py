@@ -280,8 +280,8 @@ async def test_saved_search_can_finish_fetch_on_resume_and_origins_remain_distin
     assert context.model.generate.await_count == 0
 
 
-@pytest.mark.parametrize("prior_count", [116, 120])
-async def test_collector_respects_total_run_budget_across_replanning(prior_count):
+@pytest.mark.parametrize("prior_count", [114, 116, 120])
+async def test_collector_reserves_gap_budget_across_replanning(prior_count):
     requests = []
 
     async def handler(request):
@@ -299,8 +299,8 @@ async def test_collector_respects_total_run_budget_across_replanning(prior_count
         resumed = await collection_context(client, store=context.store)
         with pytest.raises(ProviderError, match="^collection_unavailable$"):
             await CollectionNodes(resumed).collector({})
-    assert len(requests) == 120 - prior_count
-    assert len(await context.store.rows(ToolCall)) == 120
+    assert len(requests) == max(0, 115 - prior_count)
+    assert len(await context.store.rows(ToolCall)) == max(prior_count, 115)
     assert resumed.model.generate.await_count == 0
 
 

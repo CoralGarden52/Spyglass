@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
@@ -13,6 +15,7 @@ from app.agent.tools.fetch import SafeFetcher, validate_url
 from app.core.config import Settings
 from app.domain.search import SearchResultMetadata
 from app.infrastructure.providers.chat import ProviderError, bounded_body
+from app.infrastructure.search_admission import SEARCH_TIMEOUT_SECONDS, RedisSearchAdmission
 
 if TYPE_CHECKING:
     from app.infrastructure.knowledge_store import KnowledgeStore
@@ -47,6 +50,8 @@ class ToolRegistry:
         client: httpx.AsyncClient,
         settings: Settings,
         knowledge: KnowledgeStore | None = None,
+        *,
+        search_admission: RedisSearchAdmission | None = None,
     ):
         self.client, self.settings = client, settings
         self.knowledge = knowledge
@@ -54,6 +59,21 @@ class ToolRegistry:
         self.search_gate = asyncio.Semaphore(3)
         self.search_clock = asyncio.Lock()
         self.next_search_at = 0.0
+        self.search_admission = search_admission
+
+    @asynccontextmanager
+    async def search_slot(self) -> AsyncIterator[None]:
+        if self.search_admission is not None:
+            async with self.search_admission.slot():
+                yield
+            return
+        # Standalone MCP and offline tools retain their infrastructure-free entrypoint.
+        async with self.search_gate:
+            async with self.search_clock:
+                loop = asyncio.get_running_loop()
+                await asyncio.sleep(max(0, self.next_search_at - loop.time()))
+                self.next_search_at = loop.time() + 0.21
+            yield
 
     async def execute(
         self,
@@ -92,11 +112,7 @@ class ToolRegistry:
         if not key:
             raise ProviderError("search_unconfigured")
         try:
-            async with asyncio.timeout(30), self.search_gate:
-                async with self.search_clock:
-                    loop = asyncio.get_running_loop()
-                    await asyncio.sleep(max(0, self.next_search_at - loop.time()))
-                    self.next_search_at = loop.time() + 0.21
+            async with asyncio.timeout(SEARCH_TIMEOUT_SECONDS), self.search_slot():
                 async with self.client.stream(
                     "POST",
                     "https://api.deepseek.com/v1/tools/search",

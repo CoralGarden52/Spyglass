@@ -24,7 +24,7 @@ def test_knowledge_migration_roundtrip_indexes_and_constraints(empty_database):
         with engine.begin() as db:
             assert (
                 db.scalar(text("SELECT version_num FROM alembic_version"))
-                == "0010_knowledge_chunks"
+                == "0011_source_origin_dedup"
             )
             columns = {column["name"] for column in inspect(db).get_columns("knowledge_chunks")}
             assert columns == {

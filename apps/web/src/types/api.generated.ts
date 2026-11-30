@@ -808,7 +808,10 @@ export interface components {
     };
     /** CompetitiveScore */
     CompetitiveScore: {
-      /** Score */
+      /**
+       * Score
+       * @description 模型基于定性检索证据评定的 0–5 分；来源无需数字评分，无相关依据时为 null。
+       */
       score?: number | null;
       /** Evidence Ids */
       evidence_ids?: string[];
@@ -887,6 +890,13 @@ export interface components {
       search_query?: string | null;
       /** Autofill Status */
       autofill_status?: ('running' | 'completed' | 'failed') | null;
+      insights?: components['schemas']['ProductInsights'] | null;
+      /** Insights Status */
+      insights_status?: ('running' | 'completed' | 'failed') | null;
+      /** Insights Query */
+      insights_query?: string | null;
+      /** Insights Searched At */
+      insights_searched_at?: string | null;
     };
     /** CompetitorRead */
     CompetitorRead: {
@@ -951,6 +961,20 @@ export interface components {
        */
       schema_version: 1;
       data: components['schemas']['CompetitorRead'];
+    };
+    /** CompetitorSelection */
+    CompetitorSelection: {
+      /** Competitor Name */
+      competitor_name: string;
+      /**
+       * Relationship
+       * @enum {string}
+       */
+      relationship: 'focal' | 'direct' | 'indirect' | 'substitute';
+      /** Rationale */
+      rationale: string;
+      /** Evidence Ids */
+      evidence_ids: string[];
     };
     /** CompetitorUpdate */
     CompetitorUpdate: {
@@ -1040,6 +1064,17 @@ export interface components {
       } | null;
       /** Expected Revision */
       expected_revision: number;
+    };
+    /** DecisionFrame */
+    DecisionFrame: {
+      /** Research Question */
+      research_question: string;
+      /** Comparison Basis */
+      comparison_basis: string;
+      /** Competitor Selection */
+      competitor_selection: components['schemas']['CompetitorSelection'][];
+      /** Scenario Decisions */
+      scenario_decisions: components['schemas']['ScenarioDecision'][];
     };
     /** Dependencies */
     Dependencies: {
@@ -1138,6 +1173,18 @@ export interface components {
       schema_version: 1;
       /** Data */
       data: components['schemas']['RunEventView'][];
+    };
+    /** EvidenceGap */
+    EvidenceGap: {
+      /** Competitor Name */
+      competitor_name: string;
+      /**
+       * Category
+       * @enum {string}
+       */
+      category: 'product' | 'pricing' | 'review' | 'market';
+      /** Missing Information */
+      missing_information: string;
     };
     /** EvidenceRead */
     EvidenceRead: {
@@ -1414,6 +1461,7 @@ export interface components {
       description: string;
       /** Repair Request */
       repair_request: string;
+      search_gap?: components['schemas']['EvidenceGap'] | null;
     };
     /** LivenessResponse */
     LivenessResponse: {
@@ -1518,6 +1566,17 @@ export interface components {
       key_limits: string;
       /** Evidence Ids */
       evidence_ids: string[];
+    };
+    /** ProductInsights */
+    ProductInsights: {
+      /** Competitor Name */
+      competitor_name: string;
+      /** Strengths */
+      strengths: components['schemas']['OverviewFinding'][];
+      /** Risks */
+      risks: components['schemas']['OverviewFinding'][];
+      /** Gaps */
+      gaps: string[];
     };
     /** ProfileSource */
     ProfileSource: {
@@ -1810,6 +1869,12 @@ export interface components {
       tradeoff: string;
       /** Evidence Ids */
       evidence_ids: string[];
+      /** Owner Role */
+      owner_role?: string | null;
+      /** Time Horizon */
+      time_horizon?: string | null;
+      /** Validation Plan */
+      validation_plan?: string | null;
     };
     /** ReportClaim */
     ReportClaim: {
@@ -1900,6 +1965,8 @@ export interface components {
       /** Actions */
       actions?: components['schemas']['ReportAction'][];
       competitive_assessment?: components['schemas']['CompetitiveAssessment'] | null;
+      decision_frame?: components['schemas']['DecisionFrame'] | null;
+      research_scope?: components['schemas']['ResearchBrief'] | null;
     };
     /** ReportEdit */
     ReportEdit: {
@@ -2367,6 +2434,21 @@ export interface components {
       report_id?: string | null;
       selection?: components['schemas']['RunSelection'];
       research_brief?: components['schemas']['ResearchBrief'] | null;
+    };
+    /** ScenarioDecision */
+    ScenarioDecision: {
+      /** Scenario */
+      scenario: string;
+      /** Target User */
+      target_user: string;
+      /** Preferred Products */
+      preferred_products: string[];
+      /** Rationale */
+      rationale: string;
+      /** Tradeoff */
+      tradeoff: string;
+      /** Evidence Ids */
+      evidence_ids: string[];
     };
     /**
      * SearchResultMetadata

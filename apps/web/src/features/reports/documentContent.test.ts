@@ -3,6 +3,11 @@ import { documentForReport, documentText, type ReportData } from './documentCont
 
 describe('commercial report presentation', () => {
   const evidence = '00000000-0000-0000-0000-000000000001';
+  const gaps = [
+    '钉钉、腾讯文档、Microsoft Teams 的价格页检索片段仅含零散金额或升级/续费入口，缺完整套餐权益与计费周期；企业微信未检索到本轮可用价格证据。',
+    '飞书、钉钉、腾讯文档、Microsoft Teams 的本轮检索片段多为营销概述，缺三项目标任务的逐项文档说明。',
+    '本轮未提供可定位的用户评价样本，用户口碑不在本技能判断范围内。',
+  ];
   const report = {
     document: null,
     references: [{ number: 1, evidence_id: evidence, title: '来源', url: 'https://example.com' }],
@@ -37,23 +42,100 @@ describe('commercial report presentation', () => {
               },
             ],
           },
-          limitations: ['未检索到企业版最低采购席位。'],
+          limitations: gaps,
         },
       ],
     },
   } as unknown as ReportData;
 
-  test('preserves decisions, business risks, specific gaps, original quotes and citations', () => {
+  test('keeps decisions, business risks, quotes and citations while leaving gaps internal', () => {
+    const original = JSON.stringify(report);
     const document = documentForReport(report);
     const body = documentText(document);
     expect(body).toContain('优先面向需要集中权限管理的研发团队。');
     expect(body).toContain('上游接口按量收费，调用量翻倍将直接增加交付成本。');
-    expect(body).toContain('未检索到企业版最低采购席位。');
+    for (const gap of gaps) expect(body).not.toContain(gap);
     expect(body).toContain('容易上手，仅供参考');
     expect(body).toContain('见套餐说明');
     expect(body).not.toContain('旧版本的通用研究说明');
     expect(body).not.toContain('研究限制与说明');
     expect(JSON.stringify(document)).toContain(`#evidence-${evidence}`);
+    expect(JSON.stringify(report)).toBe(original);
+  });
+
+  test('renders scope, competitor rationale, scenario tradeoffs and action validation', () => {
+    const expanded: ReportData = {
+      ...report,
+      content: {
+        ...report.content,
+        research_scope: {
+          scope_type: 'product',
+          subject: 'Alpha',
+          domain: 'Collaboration',
+          scope_accuracy: '准确，继续',
+          competitor_names: ['Alpha', 'Beta'],
+          dimensions: ['功能对比'],
+          perspective: '产品经理',
+          market: '不限',
+          target_user: '中小团队',
+          freshness: '不限时间',
+          extra: '',
+        },
+        decision_frame: {
+          research_question: '应优先验证哪个共同编辑流程',
+          comparison_basis: '同一用户任务，版本与价格口径单独核对',
+          competitor_selection: [
+            {
+              competitor_name: 'Beta',
+              relationship: 'direct',
+              rationale: '覆盖同一类协作任务',
+              evidence_ids: [evidence],
+            },
+          ],
+          scenario_decisions: [
+            {
+              scenario: '共同编辑',
+              target_user: '中小团队',
+              preferred_products: ['Beta'],
+              rationale: '已检索的协作工作流适合试点',
+              tradeoff: '复杂审批需单独测试',
+              evidence_ids: [evidence],
+            },
+          ],
+        },
+        actions: [
+          {
+            priority: 'P0',
+            target_user: '中小团队',
+            problem: '编辑流程适配未知',
+            action: '开展共同编辑试点',
+            expected_impact: '验证任务能否完成',
+            success_metric: '任务完成情况',
+            tradeoff: '延后全量上线',
+            owner_role: '产品经理与研发',
+            time_horizon: '建议探索阶段',
+            validation_plan: '真实任务无法完成则停止推广并修正方案',
+            evidence_ids: [evidence],
+          },
+        ],
+      },
+    };
+    const document = documentForReport(expanded);
+    const body = documentText(document);
+    for (const expected of [
+      '研究范围与比较口径',
+      '直接竞品',
+      '覆盖同一类协作任务',
+      '场景化竞争判断',
+      '优先考虑：Beta',
+      '复杂审批需单独测试',
+      '建议负责：产品经理与研发',
+      '建议探索阶段',
+      '真实任务无法完成则停止推广并修正方案',
+    ])
+      expect(body).toContain(expected);
+    expect(JSON.stringify(document)).toContain(`#evidence-${evidence}`);
+    expect(body.indexOf('场景化竞争判断')).toBeLessThan(body.indexOf('战略建议'));
   });
 
   test('returns a saved human document without rewriting its language', () => {
@@ -211,7 +293,7 @@ describe('commercial report presentation', () => {
     expect(documentText(textOnly)).not.toContain('本节未检索到相关资料。');
   });
 
-  test('shows the empty-section note only when no comparison or other content exists', () => {
+  test('leaves empty sections without retrieval notices and uses a dash for missing cells', () => {
     const empty = {
       ...report,
       content: {
@@ -219,7 +301,7 @@ describe('commercial report presentation', () => {
         sections: [{ ...report.content.sections[0], claims: [], analysis: {}, limitations: [] }],
       },
     } as ReportData;
-    expect(documentText(documentForReport(empty))).toContain('本节未检索到相关资料。');
+    expect(documentText(documentForReport(empty))).not.toContain('本节未检索到相关资料。');
     const compared = {
       ...empty,
       comparisons: [
@@ -238,6 +320,40 @@ describe('commercial report presentation', () => {
     const body = documentText(documentForReport(compared));
     expect(body).toContain('Alpha 聚焦团队协作。');
     expect(body).not.toContain('本节未检索到相关资料。');
+    expect(body).not.toContain('未检索到相关资料');
+    expect(body).toContain('—');
+  });
+
+  test('does not render insufficient findings as prose for a single product', () => {
+    const gap = '未检索到 Alpha 的报价金额与计费单位。';
+    const missing = {
+      competitor_name: 'Alpha',
+      statement: gap,
+      evidence_status: 'insufficient_evidence',
+      evidence_ids: [evidence],
+    };
+    const sparse = {
+      ...report,
+      content: {
+        ...report.content,
+        sections: [
+          {
+            ...report.content.sections[0],
+            claims: [{ id: 'missing', ...missing, status: 'insufficient_evidence' }],
+            analysis: {
+              features: [missing],
+              plans: [missing],
+              risks: [missing, { statement: '未开放数据导出会提高迁移成本。' }],
+            },
+          },
+        ],
+      },
+    } as ReportData;
+    const original = JSON.stringify(sparse);
+    const body = documentText(documentForReport(sparse));
+    expect(body).not.toContain(gap);
+    expect(body).toContain('未开放数据导出会提高迁移成本。');
+    expect(JSON.stringify(sparse)).toBe(original);
   });
 
   test('links reading citations to sources while retaining evidence IDs for editing', () => {
