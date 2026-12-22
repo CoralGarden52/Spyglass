@@ -181,13 +181,6 @@ npm run api:types
 npm run test:e2e
 ```
 
-研究评测包含意图、Skill 路由、搜索、事实引用、报告质量、Reviewer、并行与断点恢复八类；数据集规模与真实执行结果分别记录，详见 [评测说明](evaluation/README.md)。受控运行示例：
-
-```powershell
-uv run --frozen python scripts/benchmark_research.py validate
-uv run --frozen python scripts/benchmark_research.py run --mode controlled --limit 1
-```
-
 ## 代码目录
 
 ```text
@@ -195,12 +188,7 @@ Spyglass/
 ├── apps/api/           # FastAPI、Agent、仓储、迁移与后端测试
 ├── apps/web/           # React 工作台与组件测试
 ├── extensions/skills/  # 版本化 Skill 定义
-├── evaluation/         # 研究评测数据集、执行器与评分
 ├── infra/              # Docker 与服务部署配置
 ├── scripts/            # 开发、验证、MCP 与诊断入口
 └── tests/e2e/          # 隔离数据库的浏览器验收
 ```
-
-## 当前边界
-
-项目处于持续开发阶段，研究结果可能保留为 `needs_review`。当前支持手动断点续跑，尚未提供自动跨进程调度、定时监测、批量导入、团队协作或外部技能市场。报告支持手动保存版本，尚无多人实时协作、评论、图片上传和自动保存；网页采集不执行脚本或绕过登录，历史报告不自动重新抽取评价。
