@@ -24,7 +24,7 @@ def test_explicit_model_provider_selects_its_own_configuration():
 
 def test_environment_file_is_resolved_from_repository_root() -> None:
     assert ROOT == Path(__file__).resolve().parents[4]
-    assert (ROOT / "prompt.md").is_file()
+    assert (ROOT / "pyproject.toml").is_file()
 
 
 def test_settings_never_expose_secrets_in_repr() -> None:
