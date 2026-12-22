@@ -5,10 +5,10 @@ import re
 from datetime import UTC, datetime
 from typing import Any
 
-from app.agent.runtime.contracts import ROLE_TOKEN_BUDGETS, Role
+from app.agent.runtime.contracts import EVIDENCE_TOKEN_BUDGETS, Role
 from app.infrastructure.chunking import chunk_text
 
-REVIEW_EVIDENCE_TOKENS = 12_000
+REVIEW_EVIDENCE_TOKENS = 24_000
 
 
 class EvidenceContextBudgetError(ValueError):
@@ -125,7 +125,7 @@ def _row_bytes(row: dict[str, Any]) -> int:
 
 
 def _compress(
-    row: dict[str, Any], query: set[str], max_chars: int = 2000, max_bytes: int | None = None
+    row: dict[str, Any], query: set[str], max_chars: int = 3200, max_bytes: int | None = None
 ) -> dict[str, Any] | None:
     text = str(row["excerpt"])
     whole = {**row, "context_excerpt_compressed": False}
@@ -188,7 +188,7 @@ def evidence_context(
     If even group metadata
     and one-character extracts cannot fit, fail explicitly instead of losing coverage.
     """
-    default_tokens = REVIEW_EVIDENCE_TOKENS if role == "reviewer" else ROLE_TOKEN_BUDGETS[role]
+    default_tokens = REVIEW_EVIDENCE_TOKENS if role == "reviewer" else EVIDENCE_TOKEN_BUDGETS[role]
     tokens = default_tokens if budget is None else budget
     if tokens <= 0:
         raise ValueError("evidence_context_budget_must_be_positive")

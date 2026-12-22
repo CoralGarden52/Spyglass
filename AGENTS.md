@@ -8,7 +8,7 @@
 
 **锁定技术选型**：React 19、TypeScript、Vite、TailwindCSS、Zustand、React Router、ReactFlow、ECharts（按需 D3）、Framer Motion；FastAPI、Pydantic、LangGraph Python；PostgreSQL + pgvector + Redis。依赖选用相互兼容的维护版本，生成锁文件；不得未经确认改成 Next.js/NestJS/AgentScope/CrewAI 或额外引入第二套 Agent 编排核心。模型和搜索通过 Provider 接入，当前为 DeepSeek 模型与 DeepSeek Search（2026-10-20 按用户要求移除 Bocha，搜索固定使用 DEEPSEEK3_API_KEY）。
 
-**视觉锁定**：九张 `assets/references/*.png` 是设计基准；不能替换为任意模板/自创风格。删除全局 Sidebar 的「场景技能」卡片区域，放在工作台输入框正下方；技能中心仍保留 Skill 管理。
+**视觉锁定**：九张 `assets/references/*.png` 是全局及业务列表的设计基准；报告详情按 2026-12-09 用户要求重点参考 `D:\github\VerdaAI-Investigator`，布局见 `DESIGN.md` 5.6。不能替换为任意模板/自创风格。删除全局 Sidebar 的「场景技能」卡片区域，放在工作台输入框正下方；技能中心仍保留 Skill 管理。
 
 **Skill 锁定**：6 场景单选（默认通用）；5 核心分析全部必选（产品能力、定价、用户评价、市场格局、SWOT）；2 增强分析可选（商业模式、战略建议）。每项是独立可注册、可版本化 Skill，不能只以 if/else 给几段不同文案。用户评价必须支持整体正/负/中/混合和方面级情感，mixed 评论仅计入整体分母一次。
 

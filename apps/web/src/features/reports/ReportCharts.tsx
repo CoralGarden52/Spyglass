@@ -232,28 +232,82 @@ export function ReportCharts({ report }: { report: ReportData }) {
                 </text>
               </g>
             ))}
-            {scatter.points.map((point) => (
-              <g key={point.name}>
-                <circle
-                  data-chart-point={point.name}
-                  cx={50 + point.x * 78}
-                  cy={250 - point.y * 42}
-                  r="6"
-                  fill={chartColors[point.color % chartColors.length]}
-                >
-                  <title>
-                    {point.name} · {scatter.x}：{point.x} · {scatter.y}：{point.y}
-                  </title>
-                </circle>
-                <text
-                  x={58 + point.x * 78}
-                  y={240 - point.y * 42}
-                  textAnchor={point.x > 3 ? 'end' : 'start'}
-                >
-                  {point.name}
-                </text>
-              </g>
-            ))}
+            {(() => {
+              const slotCounts = new Map<string, number>();
+              const slotSeen = new Map<string, number>();
+              for (const pt of scatter.points) {
+                const k = `${pt.x}:${pt.y}`;
+                slotCounts.set(k, (slotCounts.get(k) ?? 0) + 1);
+              }
+              const placedBoxes: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
+              return scatter.points.map((point) => {
+                const k = `${point.x}:${point.y}`;
+                const total = slotCounts.get(k) ?? 1;
+                const slotIdx = slotSeen.get(k) ?? 0;
+                slotSeen.set(k, slotIdx + 1);
+                const dotShift = total > 1 ? (slotIdx - (total - 1) / 2) * 10 : 0;
+                const cx = 50 + point.x * 78 + dotShift;
+                const cy = 250 - point.y * 42;
+                const labelWidth = Math.max(36, point.name.length * 7.5);
+                const preferRight = point.x <= 3;
+                const primaryX = preferRight ? cx + 9 : cx - 9;
+                const primaryAnchor = preferRight ? ('start' as const) : ('end' as const);
+                const altX = preferRight ? cx - 9 : cx + 9;
+                const altAnchor = preferRight ? ('end' as const) : ('start' as const);
+                const yOffsets =
+                  slotIdx % 2 === 1 ? [18, -12, 34, -28, 50, -44] : [-12, 18, -28, 34, -44, 50];
+                const candidates: Array<{ x: number; y: number; anchor: 'start' | 'end' }> = [
+                  ...yOffsets.map((dy) => ({ x: primaryX, y: cy + dy, anchor: primaryAnchor })),
+                  ...yOffsets.slice(0, 4).map((dy) => ({ x: altX, y: cy + dy, anchor: altAnchor })),
+                ];
+                let chosen = candidates[0];
+                let minOverlap = Infinity;
+                for (const cand of candidates) {
+                  const x1 = cand.anchor === 'start' ? cand.x : cand.x - labelWidth;
+                  const x2 = x1 + labelWidth;
+                  const y1 = cand.y - 12;
+                  const y2 = cand.y + 2;
+                  const overlapArea = placedBoxes.reduce((sum, b) => {
+                    const ox = Math.max(0, Math.min(x2 + 4, b.x2) - Math.max(x1 - 4, b.x1));
+                    const oy = Math.max(0, Math.min(y2 + 2, b.y2) - Math.max(y1 - 2, b.y1));
+                    return sum + ox * oy;
+                  }, 0);
+                  if (overlapArea === 0) {
+                    chosen = cand;
+                    break;
+                  }
+                  if (overlapArea < minOverlap) {
+                    minOverlap = overlapArea;
+                    chosen = cand;
+                  }
+                }
+                const bx1 = chosen.anchor === 'start' ? chosen.x : chosen.x - labelWidth;
+                placedBoxes.push({
+                  x1: bx1,
+                  y1: chosen.y - 12,
+                  x2: bx1 + labelWidth,
+                  y2: chosen.y + 2,
+                });
+                return (
+                  <g key={point.name}>
+                    <circle
+                      data-chart-point={point.name}
+                      cx={cx}
+                      cy={cy}
+                      r="6"
+                      fill={chartColors[point.color % chartColors.length]}
+                    >
+                      <title>
+                        {point.name} · {scatter.x}：{point.x} · {scatter.y}：{point.y}
+                      </title>
+                    </circle>
+                    <text x={chosen.x} y={chosen.y} textAnchor={chosen.anchor}>
+                      {point.name}
+                    </text>
+                  </g>
+                );
+              });
+            })()}
           </svg>
         ) : (
           <p>{emptyChart}：缺少两个共同评分维度，已省略散点。</p>

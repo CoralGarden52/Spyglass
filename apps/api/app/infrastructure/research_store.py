@@ -207,8 +207,8 @@ class ResearchStore:
             category
             + (":" + digest([page["search_result"], page.get("search_query")]) if native else ""),
         )
-        rejection = None
-        if native:
+        rejection = page.get("screening_reason")
+        if native and not rejection:
             if not native.summary.strip():
                 rejection = "missing_summary"
             elif not native.high_quality:
@@ -225,6 +225,8 @@ class ResearchStore:
                     "kind": page["origin"],
                     "published_at": page.get("published_at"),
                     "competitor_name": page.get("competitor_name"),
+                    "screening_reason": page.get("screening_reason"),
+                    "source_domain": page.get("source_domain"),
                     **({"fetch_url": page["fetch_url"]} if page["origin"] == "web_fetch" else {}),
                     **(
                         {

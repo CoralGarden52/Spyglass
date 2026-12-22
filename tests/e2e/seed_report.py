@@ -78,7 +78,7 @@ with TestClient(
         comparison = await ResearchRunner(
             client.app.state.resources, settings, ControlledComparisonModel(), ControlledTools()
         ).execute(context, comparison_run.run_id)
-        assert comparison["status"] == "completed"
+        assert comparison["status"] == "completed", comparison.get("review_result")
         async with client.app.state.resources.sessions() as db:
             comparison_id = await db.scalar(
                 select(Report.id).where(Report.run_id == comparison_run.run_id)

@@ -48,12 +48,16 @@ class ChatProvider:
         *,
         role_budgets: dict[Role, int] | None = None,
         thinking: Literal["enabled", "disabled"] | None = None,
+        role_models: dict[Role, str] | None = None,
+        role_thinking: dict[Role, Literal["enabled", "disabled"] | None] | None = None,
     ):
         self.client, self.base_url, self.key, self.model = client, base_url.rstrip("/"), key, model
         self.semaphore = asyncio.Semaphore(capacity)
         self.timeout = timeout
         self.role_budgets = {**ROLE_TOKEN_BUDGETS, **(role_budgets or {})}
         self.thinking = thinking
+        self.role_models = dict(role_models or {})
+        self.role_thinking = dict(role_thinking or {})
 
     async def generate(self, call: ModelInput) -> ModelReply:
         if not self.key:
@@ -78,8 +82,10 @@ class ChatProvider:
             + "\nJSON Schema:\n"
             + json.dumps(call.output_schema, ensure_ascii=False)
         )
+        model_name = self.role_models.get(call.role, self.model)
+        thinking = self.role_thinking.get(call.role, self.thinking)
         payload = {
-            "model": self.model,
+            "model": model_name,
             "messages": [
                 {"role": "system", "content": system},
                 {
@@ -94,8 +100,8 @@ class ChatProvider:
             "stream_options": {"include_usage": True},
             "response_format": {"type": "json_object"},
         }
-        if self.thinking is not None:
-            payload["thinking"] = {"type": self.thinking}
+        if thinking is not None:
+            payload["thinking"] = {"type": thinking}
         usage_result, returned_model = None, None
         try:
             # Queueing is inside the deadline, so saturation cannot create unbounded waits.
@@ -111,7 +117,7 @@ class ChatProvider:
                     streaming = "text/event-stream" in response.headers.get("content-type", "")
                     body = await self._read_reply(response, call, streaming)
             usage_result = public_usage(body.get("usage"))
-            returned_model = str(body.get("model") or self.model)[:200]
+            returned_model = str(body.get("model") or model_name)[:200]
             if body["choices"][0].get("finish_reason") == "length":
                 raise ProviderError(
                     "model_output_truncated", model=returned_model, usage=usage_result

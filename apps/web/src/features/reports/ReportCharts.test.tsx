@@ -139,6 +139,14 @@ describe('structured report charts', () => {
     expect(screen.getByText(/未提供可比时间序列/)).toBeInTheDocument();
     report.content.sentiment_summary.sample_count = 6;
     expect(sentimentData(report)).toEqual([]);
+    report.content.sentiment_summary.unclassified_count = 1;
+    expect(sentimentData(report).map((bar) => [bar.label, bar.value])).toEqual([
+      ['正面', 2],
+      ['负面', 1],
+      ['中性', 1],
+      ['混合', 1],
+      ['未分类', 1],
+    ]);
   });
 
   test('rejects non-finite and unsourced values and escapes untrusted labels', () => {

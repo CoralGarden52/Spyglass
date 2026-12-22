@@ -21,6 +21,7 @@ dependencies = [
   "jsonschema>=4.25,<5",
   "reportlab>=4.4,<5",
   "pgvector>=0.4,<1",
+  "tldextract>=5.3,<6",
 ]
 
 [dependency-groups]
@@ -38,8 +39,8 @@ dev = [
 ]
 
 [tool.pytest.ini_options]
-testpaths = ["apps/api/tests"]
-pythonpath = ["apps/api"]
+testpaths = ["apps/api/tests", "evaluation/tests"]
+pythonpath = ["apps/api", "."]
 asyncio_mode = "auto"
 markers = ["integration: requires real PostgreSQL and Redis"]
 

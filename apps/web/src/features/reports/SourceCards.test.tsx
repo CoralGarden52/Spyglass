@@ -82,3 +82,25 @@ test('status and keyword filters work together and can reset an empty result', (
   });
   expect(container.querySelectorAll('.source-card')).toHaveLength(1);
 });
+
+test('domain filter combines with status and shows an explicit screening reason', () => {
+  const { container } = render(
+    <SourceCards
+      sources={sources.map((source, index) => ({
+        ...source,
+        domain: index === 0 ? 'docs.example.org' : 'community.example.org',
+        rejection_reason: index === 1 ? 'product_not_mentioned' : null,
+      }))}
+      onEvidence={vi.fn()}
+    />,
+  );
+  fireEvent.change(screen.getByRole('combobox', { name: '筛选来源域名' }), {
+    target: { value: 'community.example.org' },
+  });
+  expect(container.querySelectorAll('.source-card')).toHaveLength(1);
+  expect(screen.getByText('页面未提及目标产品')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: /可用于分析/ }));
+  expect(screen.getByText('没有匹配的来源')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: '重置筛选' }));
+  expect(container.querySelectorAll('.source-card')).toHaveLength(2);
+});

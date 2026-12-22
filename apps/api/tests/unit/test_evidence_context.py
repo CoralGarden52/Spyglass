@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.agent.runtime.context import NodeContext
-from app.agent.runtime.contracts import ROLE_TOKEN_BUDGETS, ModelReply
+from app.agent.runtime.contracts import EVIDENCE_TOKEN_BUDGETS, ModelReply
 from app.agent.runtime.evidence_context import (
     REVIEW_EVIDENCE_TOKENS,
     evidence_context,
@@ -111,7 +111,7 @@ def test_compression_extracts_relevant_tail_and_preserves_original_spans_and_fie
         assert selected[key] == original[0][key]
 
 
-@pytest.mark.parametrize("role", list(ROLE_TOKEN_BUDGETS))
+@pytest.mark.parametrize("role", list(EVIDENCE_TOKEN_BUDGETS))
 def test_serialized_evidence_fits_each_role_budget_including_metadata(role):
     rows = [
         evidence(
@@ -122,7 +122,7 @@ def test_serialized_evidence_fits_each_role_budget_including_metadata(role):
     ]
     result = evidence_context(rows, role, "企业定价 enterprise pricing")
     assert result
-    expected = REVIEW_EVIDENCE_TOKENS if role == "reviewer" else ROLE_TOKEN_BUDGETS[role]
+    expected = REVIEW_EVIDENCE_TOKENS if role == "reviewer" else EVIDENCE_TOKEN_BUDGETS[role]
     assert estimated_tokens(result) <= expected
 
 
@@ -163,7 +163,7 @@ def test_six_product_coverage_does_not_spend_context_on_duplicate_trace_metadata
     result = evidence_context(rows, "analyst", "企业套餐与审计日志")
 
     assert {row["id"] for row in result} == {row["id"] for row in rows}
-    assert estimated_tokens(result) <= ROLE_TOKEN_BUDGETS["analyst"]
+    assert estimated_tokens(result) <= EVIDENCE_TOKEN_BUDGETS["analyst"]
     assert all(row["excerpt"] for row in result)
     for selected in result:
         source = next(row for row in original if row["id"] == selected["id"])
@@ -199,7 +199,7 @@ def test_relevant_extra_is_selected_before_expanding_an_unrelated_group_leader()
 
 
 def test_default_budget_tracks_role_allocation(monkeypatch):
-    monkeypatch.setitem(ROLE_TOKEN_BUDGETS, "analyst", 600)
+    monkeypatch.setitem(EVIDENCE_TOKEN_BUDGETS, "analyst", 600)
     result = evidence_context([evidence(str(i)) for i in range(30)], "analyst")
     assert result and estimated_tokens(result) <= 600
 

@@ -153,3 +153,49 @@ async def test_malformed_output_keeps_usage_without_repairing_json() -> None:
                 ModelInput(role="planner", instructions="JSON", context={}, output_schema={})
             )
     assert caught.value.usage == {"total_tokens": 7}
+
+
+async def test_role_model_and_thinking_routing() -> None:
+    import json
+
+    sent_payloads = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        sent_payloads.append(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={
+                "model": sent_payloads[-1]["model"],
+                "choices": [{"message": {"content": '{"ok":true}'}}],
+            },
+        )
+
+    settings = Settings(
+        _env_file=None,
+        llm_role_models={"writer": "deepseek-reasoner"},
+        llm_role_thinking={"writer": "enabled", "planner": "disabled"},
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        provider = ChatProvider(
+            client,
+            "https://fixture.example",
+            "test",
+            "deepseek-chat",
+            1,
+            1,
+            role_models=settings.llm_role_models,
+            role_thinking={
+                role: None if mode == "provider_default" else mode
+                for role, mode in settings.llm_role_thinking.items()
+            },
+        )
+        await provider.generate(
+            ModelInput(role="planner", instructions="JSON", context={}, output_schema={})
+        )
+        await provider.generate(
+            ModelInput(role="writer", instructions="JSON", context={}, output_schema={})
+        )
+    assert sent_payloads[0]["model"] == "deepseek-chat"
+    assert sent_payloads[0]["thinking"] == {"type": "disabled"}
+    assert sent_payloads[1]["model"] == "deepseek-reasoner"
+    assert sent_payloads[1]["thinking"] == {"type": "enabled"}

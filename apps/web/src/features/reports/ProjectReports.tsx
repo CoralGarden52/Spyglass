@@ -270,6 +270,27 @@ export function SavedReport({
                 </h3>
                 <span className="small-badge">{statusNames[section.status] ?? section.status}</span>
               </div>
+              {!!section.narrative?.length && (
+                <div className="report-narrative">
+                  {section.narrative.map((paragraph, index) => (
+                    <div key={index}>
+                      {paragraph.heading && <h4>{paragraph.heading}</h4>}
+                      <p>
+                        {paragraph.statement}{' '}
+                        {paragraph.evidence_ids.map((source) => (
+                          <CitationLink
+                            key={source}
+                            id={source}
+                            label={citationLabel(numbers, source)}
+                            url={sourceUrls.get(source)}
+                            onEvidence={setEvidence}
+                          />
+                        ))}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
               {table && (
                 <ComparisonTable
                   table={table}
@@ -277,24 +298,6 @@ export function SavedReport({
                   onEvidence={setEvidence}
                   sourceUrls={sourceUrls}
                 />
-              )}
-              {!!section.narrative?.length && (
-                <div className="report-narrative">
-                  {section.narrative.map((paragraph, index) => (
-                    <p key={index}>
-                      {paragraph.statement}{' '}
-                      {paragraph.evidence_ids.map((source) => (
-                        <CitationLink
-                          key={source}
-                          id={source}
-                          label={citationLabel(numbers, source)}
-                          url={sourceUrls.get(source)}
-                          onEvidence={setEvidence}
-                        />
-                      ))}
-                    </p>
-                  ))}
-                </div>
               )}
               <div className="report-claim-grid">
                 {section.claims

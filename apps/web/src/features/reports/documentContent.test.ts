@@ -415,12 +415,70 @@ describe('commercial report presentation', () => {
       node.content?.forEach(visit);
     }
     visit(body);
-    expect(links.map((link) => link.label)).toEqual(['[1]', '[2]', '[1]', '[1]', '[2]']);
+    expect(links.map((link) => link.label)).toEqual(['[1]', '[1]', '[2]', '[1]', '[2]']);
     expect(
       links
         .filter((link) => link.href === `#evidence-${evidence}`)
         .every((link) => link.label === '[1]'),
     ).toBe(true);
     expect(documentText(body)).not.toContain('证据 1');
+  });
+
+  test('renders section narrative prose before comparison tables', () => {
+    const second = '00000000-0000-0000-0000-000000000002';
+    const proseFirst = {
+      ...report,
+      references: [
+        ...report.references!,
+        { number: 2, evidence_id: second, title: '第二来源', url: 'https://example.org' },
+      ],
+      content: {
+        ...report.content,
+        sections: [
+          {
+            ...report.content.sections[0],
+            narrative: [
+              {
+                heading: '工作流协同深度',
+                statement: '基于网页实测文档，研发团队更看重跨文档权限与版本追溯能力。',
+                evidence_ids: [evidence],
+              },
+            ],
+            analysis: {},
+            claims: [],
+          },
+        ],
+      },
+      comparisons: [
+        {
+          skill_id: 'strategic_recommendation',
+          competitors: ['Alpha', 'Beta'],
+          rows: [
+            {
+              dimension: '协作',
+              cells: [
+                [
+                  {
+                    statement: 'Alpha 表格项',
+                    original_statement: 'Alpha 表格项',
+                    evidence_ids: [evidence],
+                  },
+                ],
+                [
+                  {
+                    statement: 'Beta 表格项',
+                    original_statement: 'Beta 表格项',
+                    evidence_ids: [second],
+                  },
+                ],
+              ],
+            },
+          ],
+        },
+      ],
+    } as ReportData;
+    const text = documentText(documentForReport(proseFirst));
+    expect(text.indexOf('工作流协同深度')).toBeLessThan(text.indexOf('比较维度'));
+    expect(text.indexOf('研发团队更看重跨文档权限')).toBeLessThan(text.indexOf('Alpha 表格项'));
   });
 });

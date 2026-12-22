@@ -174,16 +174,15 @@ export function documentForReport(report: ReportData, linkToSources = false): JS
         indirect: '间接竞品',
         substitute: '替代方案',
       };
-      content.push(
-        table(
-          ['产品', '竞争关系', '入选理由'],
-          frame.competitor_selection.map((item) => [
-            item.competitor_name,
-            relationships[item.relationship],
-            citedParagraph(item.rationale, item.evidence_ids),
-          ]),
-        ),
-      );
+      content.push({ type: 'heading', attrs: { level: 3 }, content: [text('竞品入选与竞争定位')] });
+      for (const item of frame.competitor_selection) {
+        content.push(
+          citedParagraph(
+            `${item.competitor_name}（${relationships[item.relationship]}）：${item.rationale}`,
+            item.evidence_ids,
+          ),
+        );
+      }
       content.push({ type: 'heading', attrs: { level: 3 }, content: [text('场景化竞争判断')] });
       for (const item of frame.scenario_decisions) {
         content.push(
@@ -205,32 +204,14 @@ export function documentForReport(report: ReportData, linkToSources = false): JS
     });
     const comparison = report.comparisons?.find((item) => item.skill_id === section.skill_id);
     const covered = coveredStatements(comparison, section, !!report.content.actions?.length);
-    if (comparison)
-      content.push({
-        type: 'table',
-        content: [
-          {
-            type: 'tableRow',
-            content: ['比较维度', ...comparison.competitors].map((name) => ({
-              type: 'tableHeader',
-              content: [paragraph(name)],
-            })),
-          },
-          ...comparison.rows.map((row) => ({
-            type: 'tableRow',
-            content: [
-              { type: 'tableCell', content: [paragraph(row.dimension)] },
-              ...row.cells.map((cell) => ({
-                type: 'tableCell',
-                content: cell.length
-                  ? cell.map((entry) => citedParagraph(entry.statement, entry.evidence_ids))
-                  : [paragraph('—')],
-              })),
-            ],
-          })),
-        ],
-      });
     for (const item of section.narrative ?? []) {
+      if (item.heading) {
+        content.push({
+          type: 'heading',
+          attrs: { level: 3 },
+          content: [text(item.heading)],
+        });
+      }
       content.push(citedParagraph(item.statement, item.evidence_ids));
       covered.add(item.statement);
     }
@@ -251,17 +232,21 @@ export function documentForReport(report: ReportData, linkToSources = false): JS
     const features = rows(analysis.features).filter(
       (item) => item.evidence_status !== 'insufficient_evidence',
     );
-    if (features.length)
-      content.push(
-        table(
-          ['功能模块', '支持情况', '能力分析'],
-          features.map((item) => [
-            value(item.feature_name),
-            statuses[value(item.feature_status)] ?? '未记录',
-            citedParagraph(value(item.statement), itemReferences(item)),
-          ]),
-        ),
-      );
+    if (features.length) {
+      content.push({ type: 'heading', attrs: { level: 3 }, content: [text('核心能力拆解')] });
+      content.push({
+        type: 'bulletList',
+        content: features.map((item) => ({
+          type: 'listItem',
+          content: [
+            citedParagraph(
+              `${value(item.feature_name)}（${statuses[value(item.feature_status)] ?? '未记录'}）：${value(item.statement)}`,
+              itemReferences(item),
+            ),
+          ],
+        })),
+      });
+    }
     const plans = rows(analysis.plans).filter(
       (item) => item.evidence_status !== 'insufficient_evidence',
     );
@@ -327,6 +312,35 @@ export function documentForReport(report: ReportData, linkToSources = false): JS
           type: 'listItem',
           content: [citedParagraph(value(item.statement), itemReferences(item))],
         })),
+      });
+    }
+    if (comparison) {
+      if (section.narrative?.length) {
+        content.push({ type: 'heading', attrs: { level: 3 }, content: [text('横向对比参考')] });
+      }
+      content.push({
+        type: 'table',
+        content: [
+          {
+            type: 'tableRow',
+            content: ['比较维度', ...comparison.competitors].map((name) => ({
+              type: 'tableHeader',
+              content: [paragraph(name)],
+            })),
+          },
+          ...comparison.rows.map((row) => ({
+            type: 'tableRow',
+            content: [
+              { type: 'tableCell', content: [paragraph(row.dimension)] },
+              ...row.cells.map((cell) => ({
+                type: 'tableCell',
+                content: cell.length
+                  ? cell.map((entry) => citedParagraph(entry.statement, entry.evidence_ids))
+                  : [paragraph('—')],
+              })),
+            ],
+          })),
+        ],
       });
     }
   }

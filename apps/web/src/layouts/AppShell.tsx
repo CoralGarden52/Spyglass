@@ -33,6 +33,7 @@ export function AppShell() {
   const { data } = useIdentity();
   const location = useLocation();
   const isSession = location.pathname.startsWith('/threads/');
+  const isReport = /^\/reports\/[^/]+$/.test(location.pathname);
   const pageTitle = isSession
     ? '调研会话'
     : location.pathname === '/settings'
@@ -41,7 +42,7 @@ export function AppShell() {
           item.path === '/' ? location.pathname === '/' : location.pathname.startsWith(item.path),
         )?.name ?? '工作台');
   return (
-    <div className={`app-shell ${isSession ? 'session-shell' : ''}`}>
+    <div className={`app-shell ${isSession || isReport ? 'session-shell' : ''}`}>
       <aside className={`sidebar ${menuOpen ? 'is-open' : ''}`} aria-label="全局侧边栏">
         <Link to="/" className="brand" onClick={() => setMenuOpen(false)}>
           <Compass size={32} strokeWidth={2.4} />

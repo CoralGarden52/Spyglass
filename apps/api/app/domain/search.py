@@ -48,4 +48,6 @@ class SearchResultMetadata(BaseModel):
 class SearchSourceView(BaseModel):
     evidence_id: str
     validity_status: str
+    domain: str | None = None
+    rejection_reason: str | None = None
     result: SearchResultMetadata

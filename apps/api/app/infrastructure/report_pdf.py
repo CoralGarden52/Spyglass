@@ -224,6 +224,18 @@ def render_report_pdf(report: ReportRead, evidence: list[EvidenceRead]) -> bytes
             (table for table in report.comparisons if table.skill_id == section.skill_id), None
         )
         covered = covered_statements(comparison, section, bool(report.content.actions))
+        for paragraph in section.narrative:
+            if paragraph.heading:
+                story.append(Paragraph(f"<b>{escape(paragraph.heading)}</b>", body))
+            story.append(
+                Paragraph(
+                    escape(paragraph.statement).replace("\n", "<br/>")
+                    + " "
+                    + cited(paragraph.evidence_ids),
+                    body,
+                )
+            )
+            covered.add(paragraph.statement)
         if comparison:
             # Keep wide comparisons readable while retaining the report-wide reference numbers.
             for start in range(0, len(comparison.competitors), 3):
@@ -257,16 +269,6 @@ def render_report_pdf(report: ReportRead, evidence: list[EvidenceRead]) -> bytes
                         ),
                     )
                 )
-        for paragraph in section.narrative:
-            story.append(
-                Paragraph(
-                    escape(paragraph.statement).replace("\n", "<br/>")
-                    + " "
-                    + cited(paragraph.evidence_ids),
-                    body,
-                )
-            )
-            covered.add(paragraph.statement)
         for claim in section.claims:
             if claim.statement in covered or claim.status == "insufficient_evidence":
                 continue
@@ -310,6 +312,21 @@ def render_report_pdf(report: ReportRead, evidence: list[EvidenceRead]) -> bytes
                 small,
             )
             story.append(Paragraph(cited(item_references(plan)), small))
+    review_samples = report.content.sentiment_summary.get("samples", [])
+    if review_samples:
+        review_heading = ParagraphStyle("ReviewHeading", parent=heading, keepWithNext=True)
+        review_meta = ParagraphStyle("ReviewMetadata", parent=small, keepWithNext=True)
+        add("用户评价原文", review_heading)
+        sentiments = {"positive": "正面", "negative": "负面", "neutral": "中性", "mixed": "混合"}
+        for sample in review_samples:
+            sentiment = sentiments.get(sample.get("overall_sentiment"), "未分类")
+            add(
+                f"{sample['competitor_name']} · {sample['source_platform']} · {sentiment}",
+                review_meta,
+            )
+            add(sample["quote"])
+            add("评论日期：" + (sample.get("published_at") or "未知"), small)
+            story.append(Paragraph(cited(item_references(sample)), small))
     add("参考来源", heading)
     for item in evidence:
         url = citation_urls.get(str(item.id))

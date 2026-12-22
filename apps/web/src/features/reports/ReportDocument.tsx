@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'r
 import { EditorContent, useEditor, useEditorState, type Editor } from '@tiptap/react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useBeforeUnload, useBlocker, useLocation } from 'react-router';
-import { Check, FileText, List, Save, X } from 'lucide-react';
+import { BookOpen, CalendarDays, Check, FileText, Globe, List, Save, X } from 'lucide-react';
 import type { components } from '../../types/api.generated';
 import { saveReportDocument } from '../../services/reports';
 import { documentForReport, type ReportData } from './documentContent';
@@ -12,9 +12,13 @@ import { PricingDetails } from './ReportSupplements';
 import { ReportCharts } from './ReportCharts';
 import { EvidenceDialog } from './ProjectReports';
 import { ReportQuestionSelection } from './ReportQuestionSelection';
+import { ReportSourcePanel } from './ReportSourcePanel';
+import { ReviewSamples } from './ReviewSamples';
+import { referenceDomains } from './reportSources';
 import '../../styles/report-document.css';
 
 function DocumentOutline({ editor }: { editor: Editor }) {
+  const [position, setPosition] = useState({ active: 0, progress: 0 });
   const headings = useEditorState({
     editor,
     selector: ({ editor: current }) => {
@@ -26,12 +30,53 @@ function DocumentOutline({ editor }: { editor: Editor }) {
       return result;
     },
   });
+  useEffect(() => {
+    let frame = 0;
+    const update = () => {
+      const bounds = editor.view.dom.getBoundingClientRect();
+      const sections = [...editor.view.dom.querySelectorAll('h1,h2,h3')];
+      let active = 0;
+      sections.forEach((section, index) => {
+        if (section.getBoundingClientRect().top <= 180) active = index;
+      });
+      const distance = Math.max(1, bounds.height - window.innerHeight);
+      const progress = Math.round(Math.max(0, Math.min(1, -bounds.top / distance)) * 100);
+      setPosition((current) =>
+        current.active === active && current.progress === progress ? current : { active, progress },
+      );
+      frame = 0;
+    };
+    const onScroll = () => {
+      if (!frame) frame = requestAnimationFrame(update);
+    };
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true, capture: true });
+    window.addEventListener('resize', onScroll);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener('scroll', onScroll, true);
+      window.removeEventListener('resize', onScroll);
+    };
+  }, [editor, headings]);
   return (
     <aside className="document-outline" aria-label="文档目录">
       <h2>
         <List size={17} />
         目录
       </h2>
+      <div className="document-reading-progress">
+        <span>阅读进度</span>
+        <strong>{position.progress}%</strong>
+        <div
+          role="progressbar"
+          aria-label="阅读进度"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={position.progress}
+        >
+          <span style={{ transform: `scaleX(${position.progress / 100})` }} />
+        </div>
+      </div>
       <nav>
         {headings.length ? (
           headings.map((heading, index) => (
@@ -39,9 +84,15 @@ function DocumentOutline({ editor }: { editor: Editor }) {
               key={index}
               type="button"
               className={`level-${heading.level}`}
+              aria-current={position.active === index ? 'location' : undefined}
               onClick={() => {
                 const target = editor.view.dom.querySelectorAll('h1,h2,h3').item(index);
-                target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                target?.scrollIntoView({
+                  behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches
+                    ? 'auto'
+                    : 'smooth',
+                  block: 'start',
+                });
               }}
             >
               {heading.text || '未命名标题'}
@@ -145,22 +196,60 @@ export function ReportDocumentView({
     }
   }
   return (
-    <div className="report-document-layout">
-      <article className="document-paper report-print-content" onClick={openLink}>
-        <div className="document-paper-meta">
-          <span>
+    <div className={`report-document-layout ${threadId ? '' : 'with-source-rail'}`}>
+      <article
+        className="document-paper report-reading-paper report-print-content"
+        onClick={openLink}
+      >
+        <header className="document-report-cover">
+          <div className="document-paper-meta">
+            <span>
+              <FileText size={15} />
+              研究报告
+            </span>
+            <span>v{report.viewed_version}</span>
+            <span>{new Date(report.created_at).toLocaleDateString('zh-CN')}</span>
+          </div>
+          <h1 className="document-title">{report.content.title}</h1>
+          {!!report.content.research_scope?.competitor_names?.length && (
+            <div className="document-report-products">
+              {report.content.research_scope.competitor_names.map((name) => (
+                <span key={name}>{name}</span>
+              ))}
+            </div>
+          )}
+        </header>
+        <div className="document-report-metrics">
+          <div>
             <FileText size={15} />
-            研究报告
-          </span>
-          <span>v{report.viewed_version}</span>
-          <span>{new Date(report.created_at).toLocaleDateString('zh-CN')}</span>
+            <strong>{report.content.sections.length}</strong>
+            <span>章节</span>
+          </div>
+          <div>
+            <BookOpen size={15} />
+            <strong>{report.references?.length ?? 0}</strong>
+            <span>引用来源</span>
+          </div>
+          <div>
+            <Globe size={15} />
+            <strong>{new Set(referenceDomains(report).values()).size}</strong>
+            <span>独立域名</span>
+          </div>
+          <div>
+            <CalendarDays size={15} />
+            <span>
+              {{ complete: '已完成', partial: '部分结果', needs_review: '需复核' }[
+                report.content.status
+              ] ?? report.content.status}
+            </span>
+          </div>
         </div>
-        <h1 className="document-title">{report.content.title}</h1>
         {report.document && (
           <p className="document-review-note">人工编辑版本 · 研究依据与证据保留在原始研究中</p>
         )}
         <EditorContent editor={editor} />
         <PricingDetails report={report} onEvidence={setEvidence} />
+        <ReviewSamples report={report} onEvidence={setEvidence} />
         <ReportCharts report={report} />
         {editor && (
           <footer className="document-paper-footer">
@@ -171,6 +260,7 @@ export function ReportDocumentView({
         )}
       </article>
       {editor && <DocumentOutline editor={editor} />}
+      {!threadId && <ReportSourcePanel report={report} onEvidence={setEvidence} />}
       {editor && threadId && (
         <ReportQuestionSelection key={threadId} editor={editor} threadId={threadId} />
       )}

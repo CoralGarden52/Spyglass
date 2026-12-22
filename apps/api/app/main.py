@@ -52,6 +52,11 @@ def create_app(settings: Settings | None = None, *, hooks: HookRegistry | None =
             config.llm_request_timeout_seconds,
             role_budgets=config.llm_role_max_tokens,
             thinking=None if config.llm_thinking == "provider_default" else config.llm_thinking,
+            role_models=config.llm_role_models,
+            role_thinking={
+                role: None if mode == "provider_default" else mode
+                for role, mode in config.llm_role_thinking.items()
+            },
         )
         embedding = EmbeddingProvider(
             client,

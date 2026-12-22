@@ -2002,6 +2002,11 @@ export interface components {
     /** ReportParagraph */
     ReportParagraph: {
       /**
+       * Heading
+       * @description 可选小节标题，用于长报告按主题分段。
+       */
+      heading?: string | null;
+      /**
        * Statement
        * @description 解释表格之外的差异原因、使用场景和商业影响的一段连贯正文。
        */
@@ -2502,6 +2507,10 @@ export interface components {
       evidence_id: string;
       /** Validity Status */
       validity_status: string;
+      /** Domain */
+      domain?: string | null;
+      /** Rejection Reason */
+      rejection_reason?: string | null;
       result: components['schemas']['SearchResultMetadata'];
     };
     /** SectionEdit */

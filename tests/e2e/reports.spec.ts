@@ -22,7 +22,15 @@ test('real persisted report, source readback, repair versions and refresh', asyn
   await expect(
     page.getByRole('heading', { name: 'Controlled fixture report', exact: true }),
   ).toBeVisible();
-  await expect(page.locator('.persisted-section')).toHaveCount(4);
+  await expect(page.locator('.persisted-section')).toHaveCount(5);
+  for (const skill of [
+    'product_capability',
+    'pricing_analysis',
+    'user_sentiment',
+    'market_landscape',
+    'swot_analysis',
+  ])
+    await expect(page.locator(`#report-section-${skill}`)).toBeAttached();
   await expect(page.locator('.report-caveats')).toHaveCount(0);
   await expect(page.getByText('研究限制与说明', { exact: true })).toHaveCount(0);
   await page
@@ -71,7 +79,7 @@ test('real persisted report, source readback, repair versions and refresh', asyn
     .getByRole('button', { name: /Controlled fixture report/ })
     .last()
     .click();
-  await expect(page.locator('.persisted-section')).toHaveCount(4);
+  await expect(page.locator('.persisted-section')).toHaveCount(5);
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
     true,
@@ -145,12 +153,14 @@ test('compares two products and keeps global citation labels after refresh', asy
     await expect(cost.getByRole('cell').nth(1)).toContainText(label);
   await expect(body).not.toContainText('Pro · USD');
   const details = page.locator('.document-paper > .report-pricing-details');
-  await expect(details.locator('table')).toBeHidden();
-  await details.getByText('完整套餐明细', { exact: true }).click();
+  await expect(details.locator('table')).toHaveCount(2);
+  for (const pricingTable of await details.locator('table').all())
+    await expect(pricingTable).toBeHidden();
+  await details.locator('summary').click();
   await expect(details.locator('tbody tr')).toHaveCount(4);
   await expect(details).toContainText('Alpha');
   await expect(details).toContainText('Beta');
-  await details.getByText('完整套餐明细', { exact: true }).click();
+  await details.locator('summary').click();
   const references = await body
     .getByRole('link', { name: /^\s*\[\d+\]\s*$/ })
     .evaluateAll((links) =>

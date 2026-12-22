@@ -81,6 +81,10 @@ def normalize_query(
     return query
 
 
+def _has_cjk(text: str) -> bool:
+    return bool(re.search(r"[\u4e00-\u9fff]", text))
+
+
 def default_query(
     name: str,
     category: str,
@@ -90,20 +94,56 @@ def default_query(
     *,
     search_index: int = 0,
 ) -> str:
-    identity = ("AI software" if scenario == "ai_llm" else "product") if brief is None else ""
-    terms = {
-        "product": "official features documentation",
-        "pricing": "official pricing plans billing",
-        "review": "user reviews feedback after:" + (as_of - timedelta(days=365)).isoformat(),
-        "market": "market competitors news after:" + (as_of - timedelta(days=365)).isoformat(),
-    }
-    if brief is not None:
-        terms["review"] = "user reviews feedback"
-        terms["market"] = "market competitors news"
-    if search_index:
-        # Report-content search terms: each slot covers a distinct section of the
-        # report (positioning, features/UX, pricing/business model, reviews/needs,
-        # market landscape). Count stays small; coverage comes from term diversity.
+    is_cjk = _has_cjk(name)
+    identity = (
+        (
+            ("AI 软件" if is_cjk else "AI software")
+            if scenario == "ai_llm"
+            else ("产品" if is_cjk else "product")
+        )
+        if brief is None
+        else ""
+    )
+    if is_cjk:
+        terms = {
+            "product": "官网 功能 介绍",
+            "pricing": "官网 定价 收费",
+            "review": "用户 评价 口碑 after:" + (as_of - timedelta(days=365)).isoformat(),
+            "market": "市场 竞争 格局 after:" + (as_of - timedelta(days=365)).isoformat(),
+        }
+        variants = {
+            "product": (
+                "API 集成 限制",
+                "更新日志 技术文档",
+                "目标用户 核心定位",
+                "用户体验 优缺点",
+            ),
+            "pricing": (
+                "企业版 定价 额度",
+                "付费 计费 规则",
+                "免费版 权益 对比",
+                "商业模式 变现",
+            ),
+            "review": (
+                "知乎 B站 用户 使用体验 优缺点",
+                "小红书 微博 用户 吐槽 稳定性",
+                "用户评分 口碑",
+                "痛点 需求 反馈",
+            ),
+            "market": (
+                "市场定位 竞品",
+                "行业 合作 动态",
+                "市场规模 行业趋势",
+                "竞争格局 主要玩家",
+            ),
+        }
+    else:
+        terms = {
+            "product": "official features documentation",
+            "pricing": "official pricing plans billing",
+            "review": "user reviews feedback after:" + (as_of - timedelta(days=365)).isoformat(),
+            "market": "market competitors news after:" + (as_of - timedelta(days=365)).isoformat(),
+        }
         variants = {
             "product": (
                 "integrations API limitations",
@@ -118,8 +158,8 @@ def default_query(
                 "business model monetization revenue",
             ),
             "review": (
-                "user complaints reliability support",
-                "user experiences pros cons",
+                "Reddit Hacker News user experiences pros cons",
+                "user complaints reliability support community",
                 "user reviews ratings G2 Capterra",
                 "pain points feature requests needs",
             ),
@@ -130,6 +170,13 @@ def default_query(
                 "competitive landscape major players",
             ),
         }
+    if brief is not None:
+        terms["review"] = "用户 评价 口碑" if is_cjk else "user reviews feedback"
+        terms["market"] = "市场 竞争 格局" if is_cjk else "market competitors news"
+    if search_index:
+        # Report-content search terms: each slot covers a distinct section of the
+        # report (positioning, features/UX, pricing/business model, reviews/needs,
+        # market landscape). Count stays small; coverage comes from term diversity.
         term = variants[category][search_index - 1]
         if brief is None and category in {"review", "market"}:
             term += " after:" + (as_of - timedelta(days=365)).isoformat()
@@ -196,8 +243,6 @@ def coverage_searches(
             ),
             None,
         )
-        if category == "market" and candidate is None:
-            continue
         query = (
             candidate.query
             if candidate

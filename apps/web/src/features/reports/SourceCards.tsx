@@ -53,10 +53,22 @@ export function SourceCards({
 }) {
   const [filter, setFilter] = useState<Filter>('all');
   const [query, setQuery] = useState('');
+  const [domain, setDomain] = useState('');
+  const sourceDomain = (source: Source) =>
+    source.domain ?? hostname(source.result.url).replace(/^www\./, '');
+  const domains = [...new Set(sources.map(sourceDomain))].sort();
+  const reasons: Record<string, string> = {
+    product_not_mentioned: '页面未提及目标产品',
+    duplicate_url: '重复页面',
+    domain_limit: '同一域名结果已达上限',
+    missing_summary: '缺少搜索长摘要',
+    low_or_unknown_relevance: '相关性不足或未知',
+  };
   const valid = sources.filter((s) => s.validity_status === 'valid').length;
   const visible = sources.filter(
     (source) =>
       (filter === 'all' || source.validity_status === filter) &&
+      (!domain || sourceDomain(source) === domain) &&
       [source.result.title, source.result.site_name, source.result.url, source.result.snippet].some(
         (text) => text?.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()),
       ),
@@ -97,6 +109,19 @@ export function SourceCards({
             placeholder="搜索标题、站点或关键词"
           />
         </label>
+        <select
+          aria-label="筛选来源域名"
+          className="source-domain-select"
+          value={domain}
+          onChange={(event) => setDomain(event.target.value)}
+        >
+          <option value="">全部域名（{domains.length}）</option>
+          {domains.map((name) => (
+            <option key={name} value={name}>
+              {name}
+            </option>
+          ))}
+        </select>
       </div>
       <div className="source-card-grid">
         {visible.map((source) => {
@@ -132,6 +157,11 @@ export function SourceCards({
               <p className="source-card-snippet">
                 {r.snippet || '此来源未提供短摘要。可打开证据查看已保存的信息。'}
               </p>
+              {!accepted && source.rejection_reason && (
+                <p className="source-rejection-reason">
+                  {reasons[source.rejection_reason] ?? source.rejection_reason}
+                </p>
+              )}
               <div className="source-publication">
                 <CalendarDays size={13} />
                 <time dateTime={r.date ?? undefined}>
@@ -190,6 +220,7 @@ export function SourceCards({
             onClick={() => {
               setFilter('all');
               setQuery('');
+              setDomain('');
             }}
           >
             重置筛选
@@ -197,8 +228,7 @@ export function SourceCards({
         </div>
       )}
       <p className="source-results-count">
-        显示 {visible.length} / {sources.length} 个来源 · 相关性低于 1.5
-        或缺少长摘要的结果不进入分析
+        显示 {visible.length} / {sources.length} 个来源 · 按相关性、产品匹配、重复页面与域名分布筛选
       </p>
     </section>
   );

@@ -98,7 +98,7 @@ def collection_context():
     return context
 
 
-@pytest.mark.parametrize("mode,initial", [("quick", 3), ("standard", 9), ("deep", 15)])
+@pytest.mark.parametrize("mode,initial", [("quick", 3), ("standard", 12), ("deep", 20)])
 async def test_report_gap_executes_a_new_targeted_query_and_reentry_reuses_it(
     collection_context, mode, initial
 ):
@@ -127,7 +127,7 @@ async def test_unsuccessful_gap_search_consumes_its_attempt(collection_context, 
     context.gap_outcome = outcome
     await CollectionNodes(context).collector(missing_fee_review())
     await CollectionNodes(context).collector(missing_fee_review())
-    assert len(context.queries) == 10
+    assert len(context.queries) == 13
     assert context.store.saved == previous
     assert len(context.planning) == 2
 
@@ -141,7 +141,7 @@ async def test_gap_queries_cannot_repeat_history_or_switch_products(collection_c
     await CollectionNodes(context).collector({})
     context.gap_query = query
     await CollectionNodes(context).collector(missing_fee_review())
-    assert len(context.queries) == 9
+    assert len(context.queries) == 12
 
 
 async def test_gap_search_rejects_a_product_outside_the_confirmed_scope(collection_context):
@@ -150,7 +150,7 @@ async def test_gap_search_rejects_a_product_outside_the_confirmed_scope(collecti
     review = missing_fee_review()
     review["review_result"]["issues"][0]["search_gap"]["competitor_name"] = "Beta"
     await CollectionNodes(context).collector(review)
-    assert len(context.queries) == 9
+    assert len(context.queries) == 12
     assert len(context.planning) == 1
 
 

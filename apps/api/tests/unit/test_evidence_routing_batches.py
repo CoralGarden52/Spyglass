@@ -137,7 +137,7 @@ async def test_a_batch_cannot_cite_a_source_from_another_batch():
 
 async def test_unrepresentable_source_is_a_provider_failure_before_model_execution():
     rows = large_evidence()[:1]
-    rows[0]["locator"]["oversized_metadata"] = "x" * 40_000
+    rows[0]["locator"]["oversized_metadata"] = "x" * 80_000
     context = NodeContext(SimpleNamespace(), SimpleNamespace(), SimpleNamespace(), {})
     with pytest.raises(ProviderError, match="budget_insufficient_for_coverage"):
         await context.call("reviewer", "Controlled input", {"untrusted_evidence": rows}, {})

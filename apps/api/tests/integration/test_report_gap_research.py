@@ -146,7 +146,7 @@ class FeeModel(ControlledModel):
             else:
                 reply.data["status"] = "partial"
                 reply.data["limitations"] = ["CONTROLLED required implementation fee is missing"]
-        elif call.role == "writer":
+        elif call.role == "writer" and call.output_schema.get("title") != "SectionNarrativeOutline":
             fee = next(
                 (
                     row

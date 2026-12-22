@@ -9,6 +9,8 @@ from app.agent.runtime.executor import ResearchRunner
 from app.application.auth import AuthService
 from app.application.run_preparation import RunPreparation, RunRequest
 from app.domain.research_brief import ResearchBrief
+from app.domain.search import SearchResultMetadata
+from app.infrastructure.research_store import ResearchStore
 from tests.integration.test_skill_snapshots import thread
 from tests.integration.test_skills import headers, register
 from tests.runtime_fixtures import ControlledComparisonModel, ControlledTools
@@ -53,12 +55,48 @@ def test_comparison_api_and_pdf_share_sources_through_edit_and_reload(api_client
             ScopeCheckingModel(),
             ControlledTools(),
         ).execute(context, prepared.run_id)
-        assert result["status"] == "completed"
-        return result["report_draft_id"]
+        assert result["status"] == "completed", result.get("review_result")
+        store = ResearchStore(api_client.app.state.resources.sessions, context, prepared.run_id)
+        native = SearchResultMetadata(
+            title="Alpha duplicate candidate",
+            url="https://alpha.example/duplicate-fixture",
+            summary="Synthetic excluded search candidate",
+            rerank_score=2.4,
+            authority=4,
+        )
+        rejected_id = await store.save_source(
+            {
+                "url": native.url,
+                "title": native.title,
+                "excerpt": native.summary,
+                "origin": "search_summary",
+                "search_result": native.model_dump(mode="json"),
+                "screening_reason": "duplicate_url",
+                "source_domain": "alpha.example",
+            },
+            "pricing",
+        )
+        assert str(rejected_id) not in {row["id"] for row in await store.evidence()}
+        return result["report_draft_id"], str(rejected_id)
 
-    report_id = api_client.portal.call(exercise)
+    report_id, rejected_id = api_client.portal.call(exercise)
     path = f"/api/v1/reports/{report_id}"
     report = api_client.get(path).json()["data"]
+    samples = report["content"]["sentiment_summary"]["samples"]
+    assert samples
+    for sample in samples:
+        source = api_client.get(f"/api/v1/evidence/{sample['evidence_id']}").json()["data"]
+        start, end = sample["source_span"]["start"], sample["source_span"]["end"]
+        assert source["excerpt"][start:end] == sample["quote"]
+        assert sample["source_url"] == source["url"]
+        assert sample["published_at"] is None
+    candidate = next(row for row in report["search_sources"] if row["evidence_id"] == rejected_id)
+    assert candidate["domain"] == "alpha.example"
+    assert candidate["rejection_reason"] == "duplicate_url"
+    assert candidate["validity_status"] == "rejected"
+    saved = api_client.get(f"/api/v1/evidence/{rejected_id}").json()["data"]
+    assert saved["locator"]["source_domain"] == candidate["domain"]
+    assert saved["locator"]["screening_reason"] == candidate["rejection_reason"]
     assert report["comparisons"][0]["competitors"] == ["Alpha", "Beta"]
     assert report["content"]["executive_summary"]["statement"].startswith("Competitive landscape")
     assert report["content"]["actions"][0]["success_metric"]
@@ -113,6 +151,8 @@ def test_comparison_api_and_pdf_share_sources_through_edit_and_reload(api_client
     assert "Beta supports advanced features" in body
     assert "Evidence-based narrative for product_capability" in body
     assert "Evidence-based narrative for pricing_analysis" in body
+    assert "用户评价原文" in body
+    assert all(sample["quote"] in body for sample in samples)
     appendix = body.split("参考来源", 1)[1]
     sources = [
         api_client.get(f"/api/v1/evidence/{ref['evidence_id']}").json()["data"] for ref in refs

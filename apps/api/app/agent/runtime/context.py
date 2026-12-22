@@ -69,6 +69,18 @@ class NodeContext:
             },
         )
 
+    @classmethod
+    def _strip_model_notes(cls, value: Any) -> Any:
+        if isinstance(value, dict):
+            return {
+                k: cls._strip_model_notes(v)
+                for k, v in value.items()
+                if not (isinstance(k, str) and k.startswith("extra_") and k.endswith("_note"))
+            }
+        if isinstance(value, list):
+            return [cls._strip_model_notes(item) for item in value]
+        return value
+
     async def call(
         self,
         role: Role,
@@ -114,6 +126,34 @@ class NodeContext:
             prompt_version=version,
         )
         model, usage, output_hash, error = None, None, None, None
+        repairable_codes = {"model_invalid_json", "schema_error", "missing_evidence"}
+
+        def merge_usage(extra: dict[str, int] | None) -> dict[str, int] | None:
+            if not extra:
+                return usage
+            if not usage:
+                return dict(extra)
+            return {k: usage.get(k, 0) + extra.get(k, 0) for k in set(usage) | set(extra)}
+
+        def format_validation_error(exc: ValidationError | ModelValidationError) -> tuple[str, str]:
+            import re
+
+            path = (
+                exc.json_path if isinstance(exc, ValidationError) else str(exc.errors()[0]["loc"])
+            )
+            detail = exc.message if isinstance(exc, ValidationError) else exc.errors()[0]["msg"]
+            if (
+                isinstance(exc, ValidationError)
+                and exc.validator == "additionalProperties"
+                and isinstance(exc.instance, dict)
+                and isinstance(exc.schema, dict)
+            ):
+                extra = set(exc.instance) - set(exc.schema.get("properties", {}))
+                path += ".extra_" + "_".join(sorted(extra))
+                detail = f"Remove undeclared fields: {', '.join(sorted(extra))}"
+            code = "schema_error:" + re.sub(r"[^A-Za-z0-9_.$\[\]]", "_", path)[:65]
+            return code, f"{code} ({detail})"
+
         try:
             await self.emit_hook("before_model", role=role, payload=payload_summary(context))
             await self.store.events.emit(
@@ -127,37 +167,66 @@ class NodeContext:
                     "estimated_max_tokens": call.max_tokens,
                 },
             )
-            reply = await generate_streamed(self.model, call, self.store.events, call_id)
-            model, usage = reply.model, reply.usage
-            Draft202012Validator(document, format_checker=FormatChecker()).validate(reply.data)
-            validate_fact_policy(reply.data)
-            contract = (
-                schema if isinstance(schema, type) else SCHEMAS.get(document.get("title", ""))
-            )
-            if contract is not None and contract.model_json_schema() == document:
-                contract.model_validate(reply.data)
-            output_hash = digest(reply.data)
-            return reply.data
-        except (ValidationError, ModelValidationError) as exc:
-            import re
-
-            path = (
-                exc.json_path if isinstance(exc, ValidationError) else str(exc.errors()[0]["loc"])
-            )
-            if (
-                isinstance(exc, ValidationError)
-                and exc.validator == "additionalProperties"
-                and isinstance(exc.instance, dict)
-                and isinstance(exc.schema, dict)
-            ):
-                extra = set(exc.instance) - set(exc.schema.get("properties", {}))
-                path += ".extra_" + "_".join(sorted(extra))
-            error = "schema_error:" + re.sub(r"[^A-Za-z0-9_.$\[\]]", "_", path)[:65]
-            raise ProviderError(error) from None
-        except ProviderError as exc:
-            error = str(exc)
-            model = getattr(exc, "model", None) or model
-            usage = getattr(exc, "usage", None) or usage
+            current_call = call
+            for attempt in range(2):
+                try:
+                    reply = await generate_streamed(
+                        self.model, current_call, self.store.events, call_id
+                    )
+                    model = reply.model
+                    usage = merge_usage(reply.usage)
+                    cleaned_data = self._strip_model_notes(reply.data)
+                    Draft202012Validator(document, format_checker=FormatChecker()).validate(
+                        cleaned_data
+                    )
+                    validate_fact_policy(cleaned_data)
+                    contract = (
+                        schema
+                        if isinstance(schema, type)
+                        else SCHEMAS.get(document.get("title", ""))
+                    )
+                    if contract is not None and contract.model_json_schema() == document:
+                        contract.model_validate(cleaned_data)
+                    output_hash = digest(cleaned_data)
+                    return cleaned_data if isinstance(cleaned_data, dict) else reply.data
+                except (ValidationError, ModelValidationError) as exc:
+                    code, hint = format_validation_error(exc)
+                    if attempt == 0:
+                        current_call = call.model_copy(
+                            update={"context": {**context, "_schema_repair_feedback": hint}}
+                        )
+                        continue
+                    error = code
+                    raise ProviderError(error, model=model, usage=usage) from None
+                except ProviderError as exc:
+                    code = str(exc)
+                    model = getattr(exc, "model", None) or model
+                    usage = merge_usage(getattr(exc, "usage", None))
+                    if attempt == 0 and (
+                        code in repairable_codes
+                        or (role == "writer" and code == "model_output_truncated")
+                    ):
+                        hint = (
+                            "Previous output exceeded max_tokens and was truncated! Output a MUCH "
+                            "more compact JSON: keep each section's narrative to 0-1 short "
+                            "sentence (<=100 chars), set competitive_assessment=null, and keep "
+                            "actions concise."
+                            if code == "model_output_truncated"
+                            else (
+                                f"Previous output failed validation ({code}). "
+                                "Return valid JSON matching the exact schema, with "
+                                "non-empty evidence_ids for supported/partial claims and "
+                                "3-letter uppercase currency + billing_unit for prices."
+                            )
+                        )
+                        current_call = call.model_copy(
+                            update={"context": {**context, "_schema_repair_feedback": hint}}
+                        )
+                        continue
+                    error = code
+                    raise ProviderError(error, model=model, usage=usage) from None
+            raise ProviderError("schema_error:unexpected_retry_exit")
+        except ProviderError:
             raise
         except asyncio.CancelledError:
             error = "cancelled"
@@ -196,13 +265,53 @@ class NodeContext:
         brief = context.get("research_brief", {})
         request = context.get("request", {})
         parts = []
+        skill_hints = {
+            "pricing_analysis": (
+                "pricing plans price fee cost free pro team enterprise US$ CNY USD ¥ $ "
+                "标准版 专业版 旗舰版 Plus Business per member 人/月 席/月 美元 人民币 "
+                "月付 年付 套餐 价格 定价 收费 免费 商业版 企业版 额度 席位"
+            ),
+            "user_sentiment": (
+                "review reviews rating pros cons feedback complaints Reddit Hacker News "
+                "知乎 小红书 口碑 评价 反馈 缺点 优点 体验 吐槽"
+            ),
+            "product_capability": (
+                "features capabilities integration workflow API documentation "
+                "功能 特性 工作流 集成 文档 能力 架构"
+            ),
+            "market_landscape": (
+                "market landscape competitors positioning alternatives trends "
+                "市场 竞争 格局 定位 替代 趋势"
+            ),
+        }
         if role == "analyst":
             skill_id = context.get("skill_id", "")
             skill = self.definitions.get(skill_id)
             if skill is not None:
                 parts.append(skill["manifest"]["name"])
-            parts.extend([skill_id, context.get("skill_input", {}).get("user_request", "")])
-        elif role in {"collector", "normalizer"}:
+            parts.extend(
+                [
+                    skill_id,
+                    skill_hints.get(skill_id, ""),
+                    context.get("skill_input", {}).get("user_request", ""),
+                ]
+            )
+        elif role == "writer" and context.get("skill_id"):
+            skill_id = str(context["skill_id"])
+            skill = self.definitions.get(skill_id)
+            if skill is not None:
+                parts.append(skill["manifest"]["name"])
+            parts.extend(
+                [
+                    skill_id,
+                    skill_hints.get(skill_id, ""),
+                    str(context.get("section_title", "")),
+                    str(request.get("user_message", "")),
+                ]
+            )
+        elif role == "normalizer":
+            parts.extend([plan.get("scope", ""), skill_hints["user_sentiment"]])
+        elif role == "collector":
             parts.append(plan.get("scope", ""))
         else:
             parts.append(request if isinstance(request, str) else request.get("user_message", ""))

@@ -8,7 +8,7 @@ from pydantic import ValidationError
 from app.agent.agents.decision_quality import decision_issues
 from app.agent.agents.evidence_routing import route_evidence_issues
 from app.agent.agents.gap_searches import unresolved_gap_issues
-from app.agent.agents.prompts import ASSESSOR, PROMPT_VERSION, REVIEWER, WRITER
+from app.agent.agents.prompts import ASSESSOR, PROMPT_VERSION, REVIEWER, SECTION_WRITER, WRITER
 from app.agent.agents.queries import search_budget
 from app.agent.runtime.context import NodeContext
 from app.agent.runtime.contracts import (
@@ -24,11 +24,12 @@ from app.agent.runtime.contracts import (
     ReportSection,
     ReviewResult,
     ReviewVerdict,
+    SectionNarrativeOutline,
     SectionPlan,
     WritingOutline,
     WritingPlan,
 )
-from app.agent.runtime.sentiment import aggregate_reviews
+from app.agent.runtime.sentiment import summarize_samples
 from app.agent.runtime.state import ResearchState
 from app.domain.report_presentation import build_comparisons
 from app.domain.research_brief import ResearchBrief
@@ -53,9 +54,11 @@ def comparison_issues(draft: ReportDraft, names: list[str]) -> list[Issue]:
             if any(not cell for cell in row.cells)
         ]
         if gaps:
+            all_empty = all(not cell for row in table.rows for cell in row.cells)
             issues.append(
                 Issue(
                     type="schema_error",
+                    severity="error" if all_empty else "warning",
                     target="analyst",
                     skill_id=table.skill_id,
                     description="横向比较遗漏产品单元格：" + "；".join(gaps),
@@ -157,12 +160,7 @@ class ReportingNodes:
         samples = await self.c.store.rows(ReviewSample)
         sentiment = artifacts.get("user_sentiment")
         observations = sentiment.payload.get("reviews", []) if sentiment else []
-        summary = aggregate_reviews(observations)
-        summary["classified_count"] = summary["sample_count"]
-        summary["sample_count"] = len(samples)
-        summary["unclassified_count"] = len(samples) - summary["classified_count"]
-        for value in summary["overall"].values():
-            value["ratio"] = value["count"] / len(samples) if samples else None
+        summary = summarize_samples([sample.payload for sample in samples], observations)
         return ReportDraft(
             title=plan.title if plan else "竞品分析报告",
             status="partial",
@@ -175,6 +173,74 @@ class ReportingNodes:
             competitive_assessment=plan.competitive_assessment if plan else None,
             decision_frame=plan.decision_frame if plan else None,
         )
+
+    async def restore_prior_fields(self, draft: ReportDraft) -> None:
+        """Preserve the latest valid title, summary, assessment, and section prose."""
+        prior_versions = sorted(
+            await self.c.store.rows(ReportVersion),
+            key=lambda v: v.version,
+            reverse=True,
+        )
+        for pv in prior_versions:
+            latest_content = getattr(pv, "content_json", None)
+            if not isinstance(latest_content, dict):
+                continue
+            try:
+                previous_draft = ReportDraft.model_validate(latest_content)
+            except ValidationError:
+                try:
+                    previous_draft = ReportDraft.model_validate(
+                        {**latest_content, "competitive_assessment": None}
+                    )
+                except ValidationError:
+                    continue
+            if (
+                previous_draft.title
+                and previous_draft.title != "竞品分析报告"
+                and (not draft.title or draft.title == "竞品分析报告")
+            ):
+                draft.title = previous_draft.title
+            if draft.executive_summary is None and previous_draft.executive_summary is not None:
+                draft.executive_summary = previous_draft.executive_summary
+            if not draft.key_findings and previous_draft.key_findings:
+                draft.key_findings = previous_draft.key_findings
+            if not draft.actions and previous_draft.actions:
+                draft.actions = previous_draft.actions
+            if (
+                draft.competitive_assessment is None
+                and previous_draft.competitive_assessment is not None
+            ):
+                draft.competitive_assessment = previous_draft.competitive_assessment
+            if draft.decision_frame is None and previous_draft.decision_frame is not None:
+                draft.decision_frame = previous_draft.decision_frame
+            if draft.executive_summary is not None and draft.competitive_assessment is not None:
+                break
+        for draft_section in draft.sections:
+            if draft_section.narrative and draft_section.pricing_comparison:
+                continue
+            for pv in prior_versions:
+                pv_content = getattr(pv, "content_json", None)
+                if not isinstance(pv_content, dict):
+                    continue
+                prev_sec = next(
+                    (
+                        s
+                        for s in pv_content.get("sections", [])
+                        if isinstance(s, dict) and s.get("skill_id") == draft_section.skill_id
+                    ),
+                    None,
+                )
+                if prev_sec and (prev_sec.get("narrative") or prev_sec.get("pricing_comparison")):
+                    try:
+                        restored = ReportSection.model_validate(prev_sec)
+                        if not draft_section.narrative and restored.narrative:
+                            draft_section.narrative = restored.narrative
+                        if not draft_section.pricing_comparison and restored.pricing_comparison:
+                            draft_section.pricing_comparison = restored.pricing_comparison
+                        if draft_section.narrative:
+                            break
+                    except ValidationError:
+                        continue
 
     async def writer(self, state: ResearchState) -> ResearchState:
         artifacts = await self.c.store.artifacts()
@@ -240,7 +306,11 @@ class ReportingNodes:
                 feedback.append("已有证据，必须生成有引用的 executive_summary")
 
             def grounded(item: ReportAction | ReportParagraph | PricingComparison) -> bool:
-                if any(ref not in valid for ref in item.evidence_ids):
+                kept = [ref for ref in item.evidence_ids if ref in valid]
+                if len(kept) != len(item.evidence_ids):
+                    item.evidence_ids = kept
+                    if kept:
+                        return True
                     feedback.append(
                         "删除了含无效 Evidence UUID 的条目，须从本轮证据复制完整引用后重写"
                     )
@@ -309,6 +379,106 @@ class ReportingNodes:
             writer_error = str(exc)
             feedback.append(str(exc))
         draft = await self.build_draft(plan)
+        if plan is not None and len(evidence) >= 4:
+            sem = asyncio.Semaphore(3)
+            draft_sections = {s.skill_id: s for s in draft.sections}
+            prior_review = state.get("review_result") or {}
+            flagged_skills = (
+                {
+                    i.get("skill_id")
+                    for i in prior_review.get("issues", [])
+                    if i.get("severity", "error") != "warning"
+                    and i.get("target") in {"writer", "analyst"}
+                    and i.get("skill_id")
+                }
+                if prior_review
+                else set()
+            )
+            reused_narratives: dict[str, list[ReportParagraph]] = {}
+            if prior_review:
+                prior_draft_view = await self.build_draft(plan)
+                await self.restore_prior_fields(prior_draft_view)
+                for sec in prior_draft_view.sections:
+                    if sec.skill_id not in flagged_skills and len(sec.narrative) >= 3:
+                        kept_prior = [
+                            p.model_copy(
+                                update={"evidence_ids": [r for r in p.evidence_ids if r in valid]}
+                            )
+                            for p in sec.narrative
+                        ]
+                        kept_prior = [p for p in kept_prior if p.evidence_ids]
+                        if len(kept_prior) >= 3:
+                            reused_narratives[sec.skill_id] = kept_prior
+                if (
+                    draft.competitive_assessment is None
+                    and prior_draft_view.competitive_assessment is not None
+                    and "competitive_assessment"
+                    not in {i.get("skill_id") for i in prior_review.get("issues", [])}
+                ):
+                    draft.competitive_assessment = prior_draft_view.competitive_assessment
+
+            async def expand_section(section: ReportSection) -> None:
+                if section.skill_id in reused_narratives:
+                    draft_sections[section.skill_id].narrative = reused_narratives[section.skill_id]
+                    return
+                artifact = artifacts.get(section.skill_id)
+                if artifact is None or (
+                    artifact.status == "insufficient_evidence" and not section.claims
+                ):
+                    return
+                async with sem:
+                    try:
+                        sec_raw = await self.c.call(
+                            "writer",
+                            SECTION_WRITER,
+                            {
+                                "skill_id": section.skill_id,
+                                "section_title": section.heading,
+                                "mode": mode,
+                                "competitor_names": names,
+                                "request": request,
+                                "artifact": artifact.payload,
+                                "existing_claims": [
+                                    c.model_dump(mode="json") for c in section.claims
+                                ],
+                                "existing_narrative": [
+                                    p.model_dump(mode="json") for p in section.narrative
+                                ],
+                                "untrusted_evidence": evidence,
+                                "repair": state.get("review_result"),
+                            },
+                            SectionNarrativeOutline,
+                            version="section-writer-" + PROMPT_VERSION,
+                        )
+                        sec_outline = SectionNarrativeOutline.model_validate(sec_raw)
+                        kept_paras = []
+                        for item in sec_outline.narrative:
+                            kept_refs = [ref for ref in item.evidence_ids if ref in valid]
+                            if kept_refs:
+                                item.evidence_ids = kept_refs
+                                kept_paras.append(item)
+                        if kept_paras:
+                            draft_sections[section.skill_id].narrative = kept_paras
+                    except (ProviderError, ValidationError) as exc:
+                        logger.warning(
+                            "section_writer_fallback skill=%s error=%s",
+                            section.skill_id,
+                            type(exc).__name__,
+                        )
+
+            await asyncio.gather(*(expand_section(item) for item in draft.sections))
+            # Deduplicate any identical paragraphs produced across parallel sections.
+            seen_sec_paras: set[str] = set()
+            for draft_sec in draft.sections:
+                unique_paras = []
+                for paragraph in draft_sec.narrative:
+                    norm = "".join(paragraph.statement.split())
+                    if norm and norm not in seen_sec_paras:
+                        seen_sec_paras.add(norm)
+                        unique_paras.append(paragraph)
+                draft_sec.narrative = unique_paras
+        if plan is None:
+            await self.restore_prior_fields(draft)
         if request.get("research_brief") is not None:
             draft.research_scope = ResearchBrief.model_validate(request["research_brief"])
         if (
@@ -335,7 +505,55 @@ class ReportingNodes:
                     version="assessment-" + PROMPT_VERSION,
                 )
                 assessment = AssessmentOutline.model_validate(raw_assessment).as_assessment()
-                if assessment_issues(assessment, mode, names, {e["id"] for e in evidence}):
+                valid_ids = {e["id"] for e in evidence}
+                sanitized_scores: dict[str, dict[str, Any]] = {}
+                for dim in assessment.dimensions:
+                    row = dict(assessment.scores.get(dim, {}))
+                    sanitized_row: dict[str, Any] = {}
+                    for name in names:
+                        cell = row.get(name)
+                        if cell is None:
+                            sanitized_row[name] = {
+                                "score": None,
+                                "evidence_ids": [],
+                                "explanation": "证据不足：未检索到该产品此维度有效资料",
+                            }
+                            continue
+                        kept_ids = [ref for ref in cell.evidence_ids if str(ref) in valid_ids]
+                        expl = cell.explanation.strip() or "证据不足：未提供评分依据"
+                        if cell.score is not None and not kept_ids:
+                            sanitized_row[name] = {
+                                "score": None,
+                                "evidence_ids": [],
+                                "explanation": expl if "证据不足" in expl else f"证据不足：{expl}",
+                            }
+                        else:
+                            sanitized_row[name] = {
+                                "score": cell.score,
+                                "evidence_ids": kept_ids,
+                                "explanation": expl,
+                            }
+                    sanitized_scores[dim] = sanitized_row
+                total_w = sum(
+                    max(0.0, float(assessment.weights.get(d, 0.0))) for d in assessment.dimensions
+                )
+                norm_weights = (
+                    {
+                        d: max(0.0, float(assessment.weights.get(d, 0.0))) / total_w
+                        for d in assessment.dimensions
+                    }
+                    if total_w > 0
+                    else {d: 1.0 / len(assessment.dimensions) for d in assessment.dimensions}
+                )
+                assessment = type(assessment).model_validate(
+                    {
+                        "dimensions": assessment.dimensions,
+                        "scores": sanitized_scores,
+                        "weights": norm_weights,
+                        "methodology": assessment.methodology,
+                    }
+                )
+                if assessment_issues(assessment, mode, names, valid_ids):
                     raise ProviderError("schema_error:writer_assessment")
                 draft.competitive_assessment = assessment
             except (ProviderError, ValidationError) as exc:
@@ -677,20 +895,23 @@ class ReportingNodes:
                 self.c, draft, names, evidence, issues, searches, mode
             )
         except ProviderError as exc:
+            # Do not fail the report over internal multi-batch routing validation glitches,
+            # and never send an unrouted collector issue without search_gap to collector.
+            logger.warning("evidence_routing_skipped error=%s", exc)
             issues = [
                 issue.model_copy(update={"target": "analyst"})
-                if issue.target == "collector"
+                if issue.target == "collector" and issue.search_gap is None
                 else issue
                 for issue in issues
             ]
-            issues.append(
-                Issue(
-                    type="schema_error",
-                    target="writer",
-                    description=f"证据可用性核对失败：{exc}",
-                    repair_request="保留报告与已有证据，重新核对必选内容的证据可用性",
-                )
-            )
+        deduped_issues: list[Issue] = []
+        seen_issue_keys: set[tuple[str, str | None, str, str]] = set()
+        for issue in issues:
+            issue_key = (issue.target, issue.skill_id, issue.type, issue.description)
+            if issue_key not in seen_issue_keys:
+                seen_issue_keys.add(issue_key)
+                deduped_issues.append(issue)
+        issues = deduped_issues
         count = state.get("review_count", 0) + 1
         # Exclude freshly allocated Claim IDs: IDs alone are not evidence of repair.
         current_digest = digest(
@@ -731,8 +952,11 @@ class ReportingNodes:
         )
         previous = state.get("review_result") or {}
         changed = not previous or previous.get("before_digest") != current_digest
-        passed = not issues and changed
-        if not changed and previous.get("issues"):
+        blocking_issues = [i for i in issues if i.severity != "warning"]
+        passed = not blocking_issues and changed
+        if not changed and any(
+            i.get("severity", "error") != "warning" for i in previous.get("issues", [])
+        ):
             issues.append(
                 Issue(
                     type="schema_error",
@@ -741,17 +965,24 @@ class ReportingNodes:
                     repair_request="人工检查未解决的问题",
                 )
             )
+            blocking_issues.append(issues[-1])
         target = next(
-            (t for t in ("collector", "analyst", "writer") if any(i.target == t for i in issues)),
+            (
+                t
+                for t in ("collector", "analyst", "writer")
+                if any(i.target == t for i in blocking_issues)
+            ),
             None,
         )
-        status = (
-            "passed"
-            if passed
-            else "repair"
-            if count <= self.max_repairs and changed
-            else "needs_review"
+        has_gap_searched = any(call.idempotency_key.startswith("search-gap:") for call in searches)
+        # Reserve one bounded collector repair pass if earlier repairs only targeted analyst/writer.
+        can_repair = count <= self.max_repairs or (
+            self.max_repairs > 0
+            and target == "collector"
+            and not has_gap_searched
+            and count <= self.max_repairs + 1
         )
+        status = "passed" if passed else "repair" if can_repair and changed else "needs_review"
         result = ReviewResult(
             passed=passed,
             issues=issues,
@@ -762,9 +993,25 @@ class ReportingNodes:
         )
         await self.c.store.review(result.model_dump(mode="json"), count)
         terminal = passed or status == "needs_review"
+
+        def _artifact_acceptable(key: str, artifact: Any) -> bool:
+            if artifact.status == "complete":
+                return True
+            limits = [str(x) for x in artifact.payload.get("limitations", [])]
+            if any(
+                x.startswith(("schema_error", "model_", "run_timeout")) or "未完成分类" in x
+                for x in limits
+            ):
+                return False
+            if key == "user_sentiment" and artifact.status == "insufficient_evidence":
+                return "no_admitted_user_reviews" in limits
+            return bool(artifact.status == "partial")
+
         final = (
             "completed"
-            if passed and all(a.status == "complete" for a in artifacts.values())
+            if passed
+            and all(_artifact_acceptable(k, a) for k, a in artifacts.items())
+            and any(a.status in {"complete", "partial"} for a in artifacts.values())
             else "needs_review"
         )
         if terminal:

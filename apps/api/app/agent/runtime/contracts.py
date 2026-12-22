@@ -20,6 +20,14 @@ ROLE_TOKEN_BUDGETS: dict[Role, int] = {
     "writer": 8000,
     "reviewer": 4000,
 }
+EVIDENCE_TOKEN_BUDGETS: dict[Role, int] = {
+    "planner": 4000,
+    "collector": 6000,
+    "normalizer": 32000,
+    "analyst": 24000,
+    "writer": 24000,
+    "reviewer": 24000,
+}
 
 
 class ModelInput(Contract):
@@ -100,6 +108,15 @@ class ReviewDraft(Contract):
     evidence_id: UUID
     quote: str = Field(min_length=5, max_length=2000)
     source_platform: str
+    source_kind: Literal[
+        "individual_review", "user_post", "article", "marketing", "aggregate", "unknown"
+    ] = "unknown"
+    context_quote: str | None = Field(
+        default=None,
+        min_length=5,
+        max_length=3000,
+        description="包含原文 quote 及产品/作者归属的连续上下文；不得拼接不同用户。",
+    )
     published_at: datetime | None = None
     language: str = "unknown"
 
@@ -140,16 +157,27 @@ class ReviewResult(ReviewVerdict):
 
 
 class ReportParagraph(Contract):
+    model_config = ConfigDict(extra="ignore")
+
+    heading: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=120,
+        pattern=r"\S",
+        description="可选小节标题，用于长报告按主题分段。",
+    )
     statement: str = Field(
         min_length=1,
-        max_length=3000,
+        max_length=4000,
         pattern=r"\S",
-        description="解释表格之外的差异原因、使用场景和商业影响的一段连贯正文。",
+        description="充分结合网页正文证据的连贯深度分析段落，含现象、机理、对比与商业判断。",
     )
     evidence_ids: list[UUID] = Field(min_length=1)
 
 
 class PricingComparison(Contract):
+    model_config = ConfigDict(extra="ignore")
+
     competitor_name: str = Field(min_length=1, max_length=200)
     free_boundary: str = Field(min_length=1, max_length=600)
     paid_entry: str = Field(min_length=1, max_length=600)
@@ -159,6 +187,8 @@ class PricingComparison(Contract):
 
 
 class ReportAction(Contract):
+    model_config = ConfigDict(extra="ignore")
+
     priority: Literal["P0", "P1", "P2"]
     target_user: str = Field(min_length=1, max_length=400)
     problem: str = Field(min_length=1, max_length=600)
@@ -173,6 +203,8 @@ class ReportAction(Contract):
 
 
 class CompetitorSelection(Contract):
+    model_config = ConfigDict(extra="ignore")
+
     competitor_name: str = Field(min_length=1, max_length=200)
     relationship: Literal["focal", "direct", "indirect", "substitute"]
     rationale: str = Field(min_length=1, max_length=600, pattern=r"\S")
@@ -180,6 +212,8 @@ class CompetitorSelection(Contract):
 
 
 class ScenarioDecision(Contract):
+    model_config = ConfigDict(extra="ignore")
+
     scenario: str = Field(min_length=1, max_length=200, pattern=r"\S")
     target_user: str = Field(min_length=1, max_length=300, pattern=r"\S")
     preferred_products: list[str] = Field(min_length=1, max_length=6)
@@ -189,6 +223,8 @@ class ScenarioDecision(Contract):
 
 
 class DecisionFrame(Contract):
+    model_config = ConfigDict(extra="ignore")
+
     research_question: str = Field(min_length=1, max_length=600, pattern=r"\S")
     comparison_basis: str = Field(min_length=1, max_length=1000, pattern=r"\S")
     competitor_selection: list[CompetitorSelection] = Field(min_length=1, max_length=6)
@@ -246,6 +282,8 @@ class CompetitiveAssessment(Contract):
 
 
 class AssessmentRating(CompetitiveScore):
+    model_config = ConfigDict(extra="ignore")
+
     dimension: str = Field(min_length=1)
     competitor_name: str = Field(min_length=1)
 
@@ -285,7 +323,7 @@ class AssessmentOutline(Contract):
 class SectionPlan(Contract):
     skill_id: str
     claim_ids: list[UUID]
-    narrative: list[ReportParagraph] = Field(default_factory=list, max_length=4)
+    narrative: list[ReportParagraph] = Field(default_factory=list, max_length=10)
     pricing_comparison: list[PricingComparison] = Field(default_factory=list, max_length=6)
 
 
@@ -311,9 +349,24 @@ class OutlineSection(Contract):
 
     skill_id: str
     narrative: list[ReportParagraph] = Field(
-        max_length=4, description="有相关证据时写 1–3 段正文；无相关证据时返回 []。"
+        max_length=10,
+        description=(
+            "每章先写 1 段 60–120 字核心导语（详细多段正文将在后续分章节步骤生成）；"
+            "无相关证据时返回 []。"
+        ),
     )
     pricing_comparison: list[PricingComparison] = Field(default_factory=list, max_length=6)
+
+
+class SectionNarrativeOutline(Contract):
+    """Per-section deep prose handoff inspired by VerdaAI-Investigator."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    skill_id: str
+    narrative: list[ReportParagraph] = Field(
+        max_length=10, description="围绕本节主题基于网页正文证据撰写 3–6 段连贯深度分析。"
+    )
 
 
 class WritingOutline(Contract):
@@ -342,7 +395,7 @@ class ReportSection(Contract):
     claims: list[ReportClaim]
     analysis: dict[str, Any]
     limitations: list[str]
-    narrative: list[ReportParagraph] = Field(default_factory=list, max_length=4)
+    narrative: list[ReportParagraph] = Field(default_factory=list, max_length=10)
     pricing_comparison: list[PricingComparison] = Field(default_factory=list, max_length=6)
 
 

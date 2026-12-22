@@ -3,7 +3,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.agent.agents.collection import CollectionNodes
+from app.agent.agents.collection import (
+    CollectionNodes,
+    _domain_key,
+    _looks_official,
+    mentions_product,
+    screen_search_pages,
+)
 from app.agent.runtime.contracts import CollectionPlan
 from app.infrastructure.database.events import ToolCall
 from app.infrastructure.providers.chat import ProviderError
@@ -27,6 +33,105 @@ def test_query_template_uses_arbitrary_requested_names_for_every_scenario(scenar
         assert {t.category for t in own} == {"product", "pricing", "review"}
         assert all(name in t.query and len(t.query) <= 128 for t in own)
         assert all("site:" not in t.query for t in own)
+
+
+def test_search_screening_deduplicates_tracking_urls_and_limits_domain_dominance():
+    pages = [
+        {
+            "url": "https://www.alpha.com/pricing?utm_source=search",
+            "title": "Alpha pricing",
+            "search_result": {
+                "title": "Alpha pricing",
+                "url": "https://www.alpha.com/pricing?utm_source=search",
+                "summary": "Official plans",
+                "rerank_score": 2.5,
+                "authority": 4,
+            },
+        },
+        {
+            "url": "https://alpha.com/pricing/",
+            "title": "Alpha pricing",
+            "search_result": {
+                "title": "Alpha pricing",
+                "url": "https://alpha.com/pricing/",
+                "summary": "Duplicate official plans",
+                "rerank_score": 2.4,
+                "authority": 4,
+            },
+        },
+        {
+            "url": "https://help.alpha.com/billing",
+            "title": "Alpha billing",
+            "search_result": {
+                "title": "Alpha billing",
+                "url": "https://help.alpha.com/billing",
+                "summary": "Official billing details",
+                "rerank_score": 2.2,
+                "authority": 3,
+            },
+        },
+        {
+            "url": "https://review.example.com/alpha",
+            "title": "Alpha pricing review",
+            "search_result": {
+                "title": "Alpha pricing review",
+                "url": "https://review.example.com/alpha",
+                "summary": "Independent pricing report",
+                "rerank_score": 2.1,
+                "authority": 3,
+            },
+        },
+    ]
+
+    selected = screen_search_pages(pages, "pricing", "Alpha")
+
+    assert [page["url"] for page in selected if not page["screening_reason"]] == [
+        pages[0]["url"],
+        pages[2]["url"],
+        pages[3]["url"],
+    ]
+    assert selected[1]["screening_reason"] == "duplicate_url"
+
+
+@pytest.mark.parametrize(
+    "url,expected",
+    [
+        ("https://docs.alpha.co.uk/billing", "alpha.co.uk"),
+        ("https://www.alpha.com.cn/pricing", "alpha.com.cn"),
+        ("https://alpha.github.io/docs", "alpha.github.io"),
+        ("https://beta.github.io/docs", "beta.github.io"),
+    ],
+)
+def test_domain_screening_respects_public_and_private_suffixes(url, expected):
+    assert _domain_key(url) == expected
+
+
+@pytest.mark.parametrize(
+    "name,text,expected",
+    [
+        ("Trae", "Betrayed players discuss a game", False),
+        ("Trae", "TRAE: current plans", True),
+        ("Claude Code", "Claude-Code documentation", True),
+        ("飞书", "飞书收费与计费说明", True),
+    ],
+)
+def test_product_matching_uses_entity_boundaries(name, text, expected):
+    assert mentions_product(name, text) is expected
+
+
+def test_domain_limit_rejects_third_page_without_losing_other_publishers():
+    pages = [
+        {"url": "https://alpha.com/" + path, "excerpt": path}
+        for path in ["pricing", "billing", "terms"]
+    ] + [{"url": "https://beta.com/alpha", "excerpt": "Independent Alpha review"}]
+    selected = screen_search_pages(pages, "pricing", "Alpha")
+    assert [row["screening_reason"] for row in selected] == [None, None, "domain_limit", None]
+
+
+def test_brand_in_unrelated_subdomain_is_not_an_official_domain():
+    assert not _looks_official("https://alpha.unrelated.com/pricing", "Alpha")
+    assert not _looks_official("https://notalpha.com/pricing", "Alpha")
+    assert _looks_official("https://docs.alpha.com/billing", "Alpha")
 
 
 class MemoryCollectionStore:
@@ -315,7 +420,7 @@ async def test_collector_reentry_reuses_attempts_even_without_usable_results(out
         else:
             with pytest.raises(ProviderError, match="^collection_unavailable$"):
                 await CollectionNodes(context).collector(state)
-    assert len(queries) == 15
+    assert len(queries) == 20
     assert planning_calls == 1
 
 
@@ -324,14 +429,15 @@ def test_fallback_subqueries_are_distinct_and_slot_keys_survive_replanning(mode,
     from app.agent.agents.queries import coverage_searches, search_direction_key
 
     tasks = coverage_searches(["Alpha"], None, mode, "ai_llm", date(2026, 11, 28))
-    assert len(tasks) == 3 * limit
+    expected_categories = ["product", "pricing", "review"] + ([] if mode == "quick" else ["market"])
+    assert len(tasks) == len(expected_categories) * limit
     assert len({search_direction_key(task) for task in tasks}) == len(tasks)
     assert all(len(task.query) <= 128 for task in tasks)
     assert all("AI software" in task.query for task in tasks)
     for task in tasks:
         rephrased = task.model_copy(update={"query": "new wording", "competitor_name": " ALPHA "})
         assert search_direction_key(task) == search_direction_key(rephrased)
-    for category in ["product", "pricing", "review"]:
+    for category in expected_categories:
         assert len({task.query for task in tasks if task.category == category}) == limit
 
 
@@ -370,3 +476,34 @@ def test_optional_market_queries_cannot_shift_the_runs_allowed_slot_window():
         assert len(tasks) <= 120
         keys.update(search_direction_key(task) for task in tasks)
     assert len(keys) == 120
+
+
+def test_standard_mode_falls_back_to_default_market_queries_when_plan_is_none():
+    from app.agent.agents.queries import coverage_searches
+
+    tasks = coverage_searches(["Alpha"], None, "standard", "general_analysis", date(2026, 11, 28))
+    market = [t for t in tasks if t.category == "market"]
+    assert len(market) == 3
+    assert all("Alpha" in t.query and len(t.query) <= 128 for t in market)
+
+
+def test_cjk_product_uses_chinese_default_queries():
+    from app.agent.agents.queries import coverage_searches
+
+    tasks = coverage_searches(["飞书"], None, "standard", "general_analysis", date(2026, 11, 28))
+    by_cat = {t.category: [] for t in tasks}
+    for t in tasks:
+        by_cat[t.category].append(t.query)
+    assert any("官网" in q and "功能" in q for q in by_cat["product"])
+    assert any("定价" in q for q in by_cat["pricing"])
+    assert any("评价" in q for q in by_cat["review"])
+    assert any("市场" in q for q in by_cat["market"])
+    assert all(len(t.query) <= 128 for t in tasks)
+
+
+def test_looks_official_supports_cjk_title_and_site_name():
+    from app.agent.agents.collection import _looks_official
+
+    assert _looks_official("https://www.feishu.cn/pricing", "飞书", site_name="飞书官网")
+    assert _looks_official("https://example.com/p", "飞书", title="飞书官方定价与收费说明")
+    assert not _looks_official("https://blog.example/a", "飞书", title="飞书与竞品对比评测")

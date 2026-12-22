@@ -111,12 +111,26 @@ export function sentimentData(report: ReportData): ChartBar[] {
       detail: '条',
     };
   });
-  return typeof summary.sample_count === 'number' &&
-    summary.sample_count > 0 &&
-    bars.every((bar) => bar.value !== null) &&
-    bars.reduce((sum, bar) => sum + bar.value!, 0) === summary.sample_count
-    ? bars
-    : [];
+  const classifiedSum = bars.every((bar) => bar.value !== null)
+    ? bars.reduce((sum, bar) => sum + bar.value!, 0)
+    : -1;
+  if (typeof summary.sample_count !== 'number' || summary.sample_count <= 0 || classifiedSum < 0) {
+    return [];
+  }
+  if (classifiedSum === summary.sample_count) {
+    return bars;
+  }
+  const unclassified = record(summary)?.unclassified_count;
+  if (
+    classifiedSum > 0 &&
+    typeof unclassified === 'number' &&
+    Number.isSafeInteger(unclassified) &&
+    unclassified > 0 &&
+    classifiedSum + unclassified === summary.sample_count
+  ) {
+    return [...bars, { label: '未分类', value: unclassified, detail: '条' }];
+  }
+  return [];
 }
 
 export function scatterData(data: ReturnType<typeof assessmentData>) {

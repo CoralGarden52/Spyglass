@@ -16,27 +16,40 @@ export function PricingDetails({ report, onEvidence }: Props) {
       section.analysis.plans.some((plan) => plan.evidence_status !== 'insufficient_evidence'),
   );
   if (!sections.length) return null;
+  const groups = new Map<string, Record<string, unknown>[]>();
+  for (const section of sections) {
+    for (const plan of section.analysis.plans as Record<string, unknown>[]) {
+      if (plan.evidence_status === 'insufficient_evidence') continue;
+      const name = typeof plan.competitor_name === 'string' ? plan.competitor_name : '套餐记录';
+      const plans = groups.get(name) ?? [];
+      plans.push({
+        ...plan,
+        plan_name:
+          typeof plan.competitor_name === 'string'
+            ? `${plan.competitor_name} · ${plan.plan_name}`
+            : plan.plan_name,
+      });
+      groups.set(name, plans);
+    }
+  }
   return (
     <details className="report-pricing-details">
-      <summary>完整套餐明细</summary>
-      {sections.map((section) => (
-        <StructuredAnalysis
-          key={section.skill_id}
-          analysis={{
-            plans: (section.analysis.plans as Record<string, unknown>[])
-              .filter((plan) => plan.evidence_status !== 'insufficient_evidence')
-              .map((plan) => ({
-                ...plan,
-                plan_name:
-                  typeof plan.competitor_name === 'string'
-                    ? `${plan.competitor_name} · ${plan.plan_name}`
-                    : plan.plan_name,
-              })),
-          }}
-          numbers={citationNumbers(report.references ?? [])}
-          sourceUrls={new Map(report.references?.map((ref) => [ref.evidence_id, ref.url]))}
-          onEvidence={onEvidence}
-        />
+      <summary>
+        完整套餐明细 <span>{groups.size} 个产品</span>
+      </summary>
+      {[...groups].map(([name, plans]) => (
+        <section className="pricing-product-card" key={name}>
+          <header>
+            <h3>{name}</h3>
+            <span>{plans.length} 项套餐</span>
+          </header>
+          <StructuredAnalysis
+            analysis={{ plans }}
+            numbers={citationNumbers(report.references ?? [])}
+            sourceUrls={new Map(report.references?.map((ref) => [ref.evidence_id, ref.url]))}
+            onEvidence={onEvidence}
+          />
+        </section>
       ))}
     </details>
   );

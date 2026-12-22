@@ -166,7 +166,11 @@ class ResearchRunner:
                                 await store.artifact(
                                     skill, empty_analysis(skill["output_schema"], failure), 0
                                 )
-                        draft = await ReportingNodes(node_context, 0).build_draft()
+                        nodes = ReportingNodes(node_context, 0)
+                        draft = await nodes.build_draft()
+                        restore = getattr(nodes, "restore_prior_fields", None)
+                        if restore is not None:
+                            await restore(draft)
                         draft.status = "needs_review"
                         draft.limitations.append(failure)
                         versions = await store.rows(ReportVersion)

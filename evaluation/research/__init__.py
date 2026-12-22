@@ -1,0 +1,1 @@
+"""Versioned competitive-research benchmark."""

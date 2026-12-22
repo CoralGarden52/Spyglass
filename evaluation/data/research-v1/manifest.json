@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "version": "spyglass-research-v1",
+  "seed": 20261130,
+  "targets": {
+    "intent": 200,
+    "skills": 100,
+    "search": 100,
+    "claims": 300,
+    "reports": 50,
+    "reviewer": 30,
+    "parallel": 30,
+    "recovery": 30
+  },
+  "files": {
+    "intent.jsonl": {
+      "cases": 200,
+      "sha256": "b2810a6ef511c3fd7ede5db8d40b270e1a747235d6d4c251cde551649c073810"
+    },
+    "skills.jsonl": {
+      "cases": 100,
+      "sha256": "ca693f06ce3ee8351c88041aa166edafb506c53bcdb96d5267eeb5120497ded4"
+    },
+    "search.jsonl": {
+      "cases": 100,
+      "sha256": "14510d59499e6ee1aa19a753836ad883513e82b865b0dd222d1dc5058bb8dd0b"
+    },
+    "claims.jsonl": {
+      "cases": 300,
+      "sha256": "f98872a7fa0b59e448ff00fd77c89a64d87e91705b9f5ad948ffb184fe621a2b"
+    },
+    "reports.jsonl": {
+      "cases": 50,
+      "sha256": "56426c172aba2428b37cc30575d3ba31f756585bc873820ee7351afe053750cc"
+    },
+    "reviewer.jsonl": {
+      "cases": 30,
+      "sha256": "5968c4120f3edae277220bfa9e43710f50b0473720d746dbd174902695c0aec1"
+    },
+    "parallel.jsonl": {
+      "cases": 30,
+      "sha256": "fb75b0ffd532780acd2cdb74bb173c67f3c52dada27e4d114a6cb01f53a23f15"
+    },
+    "recovery.jsonl": {
+      "cases": 30,
+      "sha256": "0eaa5c845532e1cb896179869c1252ce078cdf539d1a12e00f23808bbd9767d6"
+    }
+  },
+  "provenance": "authored template expansion; controlled numeric facts; research prompts require separately captured predictions and annotations",
+  "split_policy": "template/source group stays entirely in dev or test"
+}

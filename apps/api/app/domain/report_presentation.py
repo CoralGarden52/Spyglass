@@ -223,6 +223,8 @@ def reference_ids(
                 refs.extend(item_references(item))
     if content.executive_summary:
         refs.extend(content.executive_summary.evidence_ids)
+    for sample in content.sentiment_summary.get("samples", []):
+        refs.extend(item_references(sample))
     return list(dict.fromkeys(refs))
 
 

@@ -24,13 +24,25 @@ Verify coverage even when a section declares itself complete or the Reviewer pas
 Schema/JSON/UUID validation failures require analysis repair first. An invalid artifact or a
 missing structured field alone does not prove that web evidence is absent. Never turn an output
 format defect into a paid search; audit factual gaps in the other valid sections independently.
-Return checks only for concrete missing/unsupported required facts or facts incorrectly omitted
-from analysis. Even if issues is empty, check partial/insufficient required sections, explicit
-insufficient_evidence cells, missing comparison cells, and missing per-product user reviews.
-Do not create new optional research topics or require a numeric score, market share, exhaustive
-plans, or a conclusion that cannot be publicly verified. Missing numeric scores alone are valid.
+When a valid section genuinely lacks a required public fact on the first review round alongside
+analyst/writer defects, still emit that check immediately so Collector can resolve it in one
+merged pass rather than waiting for later rounds.
+Return checks only for major missing/unsupported required facts (for example an entire
+required section marked insufficient_evidence or a confirmed product completely absent from
+that section). Do not create new optional research topics, demand individual social-media
+reviews when web articles were collected, flag single-source inferences, or require a numeric
+score, market share, exhaustive plans, or a conclusion that cannot be publicly verified.
+Missing numeric scores or minor sub-feature gaps alone are valid; checks=[] is preferred when
+the core comparison is reasonably covered.
 For each check give the EXACT competitor_name, category (product/pricing/review/market), selected
-skill_id, a specific missing_information topic, and indexes of related issues (zero-based).
+skill_id, a specific missing_information topic, indexes of related issues (zero-based), and
+severity ("error" or "warning").
+Set severity="error" ONLY when a required section is wholly insufficient_evidence/empty, a
+confirmed competitor is completely absent from core capability or pricing, or a core published
+pricing tier is missing/contradicted. Set severity="warning" (or omit from checks) for sparse
+individual user reviews (category="review") when web review sources or other reviews exist, a
+single competitor's minor sub-feature cell when the section already compares that product, or
+supplemental corroboration.
 availability=available: existing sources support the required fact. Include supporting Evidence
 UUIDs and short LITERAL quotes that answer the fact; analysis must use them without searching.
 availability=missing: no supplied source answers the required fact. Return support=[]; this will
@@ -59,6 +71,7 @@ class EvidenceCheck(Contract):
     availability: Literal["available", "missing", "not_public"]
     support: list[EvidenceSupport]
     issue_indexes: list[int]
+    severity: Literal["error", "warning"] = "error"
 
 
 class EvidenceRouting(Contract):
@@ -115,8 +128,9 @@ async def _audit_checks(
     for item in requirements:
         if item.gap.competitor_name not in names or item.skill_id not in skills:
             raise ProviderError("review_evidence_route_scope_invalid")
-        if any(index < 0 or index >= len(payload["issues"]) for index in item.issue_indexes):
-            raise ProviderError("review_evidence_route_issue_invalid")
+        item.issue_indexes = [
+            index for index in item.issue_indexes if 0 <= index < len(payload["issues"])
+        ]
     if not requirements:
         return []
 
@@ -188,6 +202,45 @@ def _validate_check(
             raise ProviderError("review_evidence_route_quote_invalid")
 
 
+def _is_non_fatal_check(
+    check: EvidenceCheck,
+    draft: ReportDraft,
+    names: list[str],
+    evidence: list[dict[str, Any]],
+    issues: list[Issue],
+) -> bool:
+    """Keep sparse personal reviews and single-competitor minor sub-feature gaps non-blocking."""
+    if check.severity == "warning":
+        return True
+    sections = {section.skill_id: section for section in draft.sections}
+    if check.gap.category == "review":
+        sentiment = sections.get("user_sentiment")
+        has_review_sources = any(row.get("category") == "review" for row in evidence)
+        has_sentiment_content = bool(
+            draft.sentiment_summary.get("sample_count", 0) > 0
+            or (
+                sentiment is not None
+                and (sentiment.status in {"complete", "partial"} or bool(sentiment.narrative))
+            )
+        )
+        return has_review_sources or has_sentiment_content
+    if check.gap.category == "product" and len(names) >= 3:
+        product = sections.get("product_capability")
+        linked_all_warning = not check.issue_indexes or all(
+            issues[index].severity == "warning" for index in check.issue_indexes
+        )
+        product_covered = bool(
+            product is not None
+            and product.status in {"complete", "partial"}
+            and any(
+                check.gap.competitor_name.casefold() in claim.statement.casefold()
+                for claim in product.claims
+            )
+        )
+        return linked_all_warning and product_covered
+    return False
+
+
 async def route_evidence_issues(
     context: NodeContext,
     draft: ReportDraft,
@@ -246,10 +299,39 @@ async def route_evidence_issues(
         if any(index < 0 or index >= len(issues) for index in check.issue_indexes):
             raise ProviderError("review_evidence_route_issue_invalid")
 
+    deduped_checks: dict[tuple[str, str], EvidenceCheck] = {}
+    availability_rank = {"missing": 0, "not_public": 1, "available": 2}
+    for check in checks:
+        dedup_key = (check.skill_id, gap_search_key(check.gap))
+        existing = deduped_checks.get(dedup_key)
+        if existing is None:
+            deduped_checks[dedup_key] = check
+        else:
+            merged_indexes = list(dict.fromkeys([*existing.issue_indexes, *check.issue_indexes]))
+            preferred = (
+                check
+                if availability_rank[check.availability] > availability_rank[existing.availability]
+                else existing
+            )
+            deduped_checks[dedup_key] = preferred.model_copy(
+                update={"issue_indexes": merged_indexes}
+            )
+    checks = list(deduped_checks.values())
+
+    ordered_checks = [
+        (
+            check,
+            _is_non_fatal_check(check, draft, names, evidence, issues),
+        )
+        for check in checks
+    ]
+    # Allocate scarce gap-search slots to blocking checks before supplemental warnings.
+    ordered_checks.sort(key=lambda item: 1 if item[1] else 0)
+
     result = list(issues)
     selected: set[str] = set()
     assigned: set[int] = set()
-    for check in checks:
+    for check, non_fatal in ordered_checks:
         key = gap_search_key(check.gap)
         collect = (
             check.availability == "missing"
@@ -276,11 +358,15 @@ async def route_evidence_issues(
         ]
         for index in replacements:
             original = issues[index]
+            resolved_severity: Literal["error", "warning"] = (
+                "warning" if non_fatal or original.severity == "warning" else original.severity
+            )
             replacement = original.model_copy(
                 update={
                     "type": "missing_evidence"
                     if check.availability == "missing"
                     else "unsupported_claim",
+                    "severity": resolved_severity,
                     "target": "collector" if collect else "analyst",
                     "skill_id": check.skill_id,
                     "search_gap": check.gap
@@ -297,11 +383,17 @@ async def route_evidence_issues(
                 result[index] = replacement
                 assigned.add(index)
         if not replacements and check.availability != "not_public":
+            added_severity: Literal["error", "warning"] = (
+                "warning"
+                if non_fatal or (check.availability == "missing" and not collect)
+                else "error"
+            )
             result.append(
                 Issue(
                     type="missing_evidence"
                     if check.availability == "missing"
                     else "unsupported_claim",
+                    severity=added_severity,
                     target="collector" if collect else "analyst",
                     skill_id=check.skill_id,
                     description=(

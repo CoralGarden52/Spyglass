@@ -150,6 +150,8 @@ class ReportRepository:
                     SearchSourceView(
                         evidence_id=str(e.id),
                         validity_status=e.validity_status,
+                        domain=e.locator_json.get("source_domain"),
+                        rejection_reason=e.locator_json.get("rejection_reason"),
                         result=SearchResultMetadata.model_validate(e.locator_json["search_result"]),
                     )
                     for e in await self.db.scalars(

@@ -95,3 +95,9 @@ $RECYCLE.BIN/
 # Existing local documentation exclusions
 docs/
 竞品分析.md
+Spyglass_竞品分析报告三档模板.md
+references/
+/PRD.md
+/prompt.md
+/REDIS_PERFORMANCE.md
+/TECHNICAL.md

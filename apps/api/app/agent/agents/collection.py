@@ -1,9 +1,12 @@
 import asyncio
 import logging
+import re
 from datetime import UTC, datetime
 from typing import Any
-from urllib.parse import urldefrag
+from urllib.parse import parse_qsl, unquote, urldefrag, urlencode, urlsplit
 from uuid import UUID, uuid5
+
+import tldextract
 
 from app.agent.agents.gap_searches import plan_gap_searches
 from app.agent.agents.prompts import COLLECTOR, NORMALIZER, PLANNER, PROMPT_VERSION
@@ -15,6 +18,7 @@ from app.agent.agents.queries import (
 )
 from app.agent.runtime.context import NodeContext
 from app.agent.runtime.contracts import CollectionPlan, NormalizedBundle, ResearchPlan, SearchTask
+from app.agent.runtime.reviews import admit_review, mentions_product
 from app.agent.runtime.state import ResearchState
 from app.domain.research_brief import ResearchBrief
 from app.domain.search import SearchResultMetadata
@@ -28,6 +32,149 @@ from app.infrastructure.providers.chat import ProviderError
 from app.infrastructure.research_store import digest
 
 logger = logging.getLogger(__name__)
+SEARCH_COUNTS = {"quick": 3, "standard": 5, "deep": 8}
+
+
+_OFFICIAL_TITLE_HINTS = (
+    "官网",
+    "官方",
+    "official",
+)
+_DOMAIN_EXTRACTOR = tldextract.TLDExtract(
+    suffix_list_urls=(), cache_dir=None, include_psl_private_domains=True
+)
+
+
+def _domain_key(url: str) -> str:
+    host = (urlsplit(url).hostname or "").rstrip(".").casefold()
+    try:
+        host = host.encode("idna").decode("ascii")
+    except UnicodeError:
+        return ""
+    return _DOMAIN_EXTRACTOR(host).top_domain_under_public_suffix or host.removeprefix("www.")
+
+
+def _search_url_key(url: str) -> str:
+    parts = urlsplit(url)
+    host = (parts.hostname or "").rstrip(".").casefold()
+    try:
+        host = host.encode("idna").decode("ascii")
+    except UnicodeError:
+        return ""
+    if host.startswith("www."):
+        host = host[4:]
+    if parts.port and parts.port not in {80, 443}:
+        host += f":{parts.port}"
+    path = parts.path.rstrip("/") or "/"
+    query = urlencode(
+        sorted(
+            (key, value)
+            for key, value in parse_qsl(parts.query, keep_blank_values=True)
+            if not key.casefold().startswith("utm_")
+            and key.casefold() not in {"gclid", "fbclid", "msclkid"}
+        )
+    )
+    return f"{parts.scheme.casefold()}://{host}{path}?{query}"
+
+
+def _matches_product_candidate(competitor_name: str, text: str) -> bool:
+    if mentions_product(competitor_name, text):
+        return True
+    cleaned = re.sub(r"[（(].*?[)）]", "", competitor_name).strip()
+    if cleaned and cleaned != competitor_name and mentions_product(cleaned, text):
+        return True
+    for suffix in ("文档", "笔记", "表格", "云盘", "助手", "会议"):
+        if cleaned.endswith(suffix) and len(cleaned) - len(suffix) >= 2:
+            brand = cleaned[: -len(suffix)].strip()
+            if mentions_product(brand, text) and any(
+                hint in text.casefold()
+                for hint in (suffix, "pricing", "plan", "定价", "版本", "付费", "协作", "办公")
+            ):
+                return True
+    return False
+
+
+def screen_search_pages(
+    pages: list[dict[str, Any]], category: str, competitor_name: str
+) -> list[dict[str, Any]]:
+    """Annotate every candidate for audit; rejected pages never consume domain slots."""
+    ranked: list[tuple[float, int, str, str, dict[str, Any]]] = []
+    reasons: dict[int, str] = {}
+    for index, page in enumerate(pages):
+        domain = _domain_key(page["url"])
+        url_key = _search_url_key(page["url"])
+        if not domain or not url_key:
+            continue
+        native_data = page.get("search_result")
+        relevance = 0.0
+        authority = -1
+        official = False
+        if native_data is not None:
+            native = SearchResultMetadata.model_validate(native_data)
+            relevance = native.rerank_score if native.rerank_score is not None else 0.0
+            authority = native.authority
+            if not native.high_quality:
+                reasons[index] = "low_or_unknown_relevance"
+                continue
+            if not _matches_product_candidate(
+                competitor_name,
+                " ".join([native.title, native.summary, native.content, unquote(page["url"])]),
+            ):
+                reasons[index] = "product_not_mentioned"
+                continue
+            official = _looks_official(
+                page["url"],
+                competitor_name,
+                title=native.title,
+                site_name=native.site_name or "",
+            )
+        priority = relevance + max(authority, 0) * 0.12
+        if category == "pricing" and official:
+            priority += 0.35
+        ranked.append((priority, index, domain, url_key, page))
+
+    seen_urls: set[str] = set()
+    domain_counts: dict[str, int] = {}
+    for _, index, domain, url_key, _ in sorted(ranked, key=lambda item: (-item[0], item[1])):
+        if url_key in seen_urls:
+            reasons[index] = "duplicate_url"
+            continue
+        if domain_counts.get(domain, 0) >= 2:
+            reasons[index] = "domain_limit"
+            continue
+        seen_urls.add(url_key)
+        domain_counts[domain] = domain_counts.get(domain, 0) + 1
+    return [
+        {**page, "screening_reason": reasons.get(index), "source_domain": _domain_key(page["url"])}
+        for index, page in enumerate(pages)
+    ]
+
+
+def _looks_official(
+    url: str, competitor_name: str | None, *, title: str = "", site_name: str = ""
+) -> bool:
+    if not competitor_name:
+        return False
+    stripped = competitor_name.strip()
+    token = re.sub(r"[^a-z0-9]", "", stripped.casefold())
+    if len(token) >= 3:
+        host = urlsplit(url).hostname or ""
+        root = _DOMAIN_EXTRACTOR(host).domain
+        if token == re.sub(r"[^a-z0-9]", "", root.casefold()):
+            return True
+    if stripped and re.search(r"[\u4e00-\u9fff]", stripped):
+        if site_name.strip().casefold() in {
+            stripped.casefold(),
+            stripped.casefold() + "官网",
+            stripped.casefold() + "官方",
+            stripped.casefold() + "帮助中心",
+        }:
+            return True
+        if title and stripped.casefold() in title.casefold():
+            lowered_title = title.casefold()
+            if any(hint in lowered_title for hint in _OFFICIAL_TITLE_HINTS):
+                return True
+    return False
 
 
 class CollectionNodes:
@@ -139,8 +286,13 @@ class CollectionNodes:
         }
         fetch_locks: dict[str, asyncio.Lock] = {}
 
+        fetch_budget = max(
+            0, 36 - sum(1 for call in calls if getattr(call, "tool_name", None) == "web_fetch")
+        )
+
         async def enrich(page: dict[str, Any], category: str) -> None:
-            if page.get("search_result") is None:
+            nonlocal fetch_budget
+            if page.get("search_result") is None or page.get("screening_reason"):
                 return
             native = SearchResultMetadata.model_validate(page["search_result"])
             content = native.content.strip()
@@ -149,21 +301,30 @@ class CollectionNodes:
                     {**page, "origin": "search_content", "excerpt": content[:14000]}, category
                 )
             # DeepSeek has no completeness flag. Shorter-than-summary bodies, bodies
-            # under 200 characters and explicit truncation markers require a safe fetch.
+            # under 1500 characters and explicit truncation markers require a safe fetch.
             incomplete = (
-                len(content) < max(200, len(native.summary.strip()))
+                len(content) < max(1500, len(native.summary.strip()))
                 or content == native.summary.strip()
                 or content.lower().endswith(("...", "…", "[truncated]", "[截断]"))
             )
-            if not native.high_quality or not incomplete:
+            official = _looks_official(
+                page["url"],
+                page.get("competitor_name"),
+                title=native.title,
+                site_name=native.site_name or "",
+            )
+            if not (native.high_quality or official) or (
+                not incomplete and not (category == "pricing" and official)
+            ):
                 return
             url = urldefrag(page["url"])[0]
             key = "web-fetch:" + digest(url)
             async with fetch_locks.setdefault(url, asyncio.Lock()):
                 if url not in fetched:
-                    if key in attempted:
+                    if key in attempted or fetch_budget <= 0:
                         return
                     attempted.add(key)
+                    fetch_budget -= 1
                     try:
                         fetched[url] = await self.c.tool(
                             "web_fetch", {"url": url}, scenario["id"], idempotency_key=key
@@ -243,18 +404,24 @@ class CollectionNodes:
             ][:budget_left]
         gate = asyncio.Semaphore(3)
 
+        pending_enrich: list[tuple[dict[str, Any], str]] = []
+
         async def collect(task: SearchTask, key: str) -> None:
             async with gate:
                 try:
                     pages = await self.c.tool(
                         "deepseek_search",
-                        {"query": task.query, "count": 3, "need_content": True},
+                        {
+                            "query": task.query,
+                            "count": SEARCH_COUNTS.get(mode, 5),
+                            "need_content": True,
+                        },
                         scenario["id"],
                         idempotency_key=key,
                     )
                 except ProviderError:
                     return
-                summaries = []
+                pages = screen_search_pages(pages, task.category, task.competitor_name or "")
                 for page in pages:
                     native = page.get("search_result")
                     summary = {
@@ -267,12 +434,32 @@ class CollectionNodes:
                         ),
                     }
                     await self.c.store.save_source(summary, task.category)
-                    summaries.append(summary)
-                # Save the whole search batch before a slow fetch can be interrupted.
-                for summary in summaries:
-                    await enrich(summary, task.category)
+                    pending_enrich.append((summary, task.category))
 
         await asyncio.gather(*(collect(task, key) for task, key in searches))
+        # Interleave enrichment across categories (pricing/review/product/market) so
+        # product searches do not exhaust web_fetch budget before pricing or review URLs.
+        by_category: dict[str, list[tuple[dict[str, Any], str]]] = {
+            "pricing": [],
+            "review": [],
+            "product": [],
+            "market": [],
+        }
+        for item in pending_enrich:
+            by_category.setdefault(item[1], []).append(item)
+        ordered_enrich: list[tuple[dict[str, Any], str]] = []
+        buckets = [
+            by_category[cat]
+            for cat in ("pricing", "review", "product", "market")
+            if by_category.get(cat)
+        ]
+        max_len = max((len(b) for b in buckets), default=0)
+        for idx in range(max_len):
+            for bucket in buckets:
+                if idx < len(bucket):
+                    ordered_enrich.append(bucket[idx])
+        for page, category in ordered_enrich:
+            await enrich(page, category)
         evidence = await self.c.store.evidence()
         if not evidence:
             raise ProviderError("collection_unavailable")
@@ -313,18 +500,16 @@ class CollectionNodes:
                 },
             )
             profiles.append(str(profile_id))
+        admitted_reviews = 0
         for review in result.reviews:
             source = valid.get(str(review.evidence_id))
-            if (
-                not source
-                or source["category"] != "review"
-                or review.quote not in source["excerpt"]
-                or review.competitor_name not in plans[0].payload["competitor_names"]
-            ):
+            if source is None:
                 continue
-            fingerprint = digest(
-                [review.competitor_name.casefold(), " ".join(review.quote.casefold().split())]
-            )
+            payload = admit_review(review, source, plans[0].payload["competitor_names"])
+            if payload is None:
+                continue
+            admitted_reviews += 1
+            fingerprint = payload["fingerprint"]
             await self.c.store.put(
                 ReviewSample,
                 {
@@ -332,7 +517,45 @@ class CollectionNodes:
                     "evidence_id": review.evidence_id,
                     "source_id": UUID(source["source_id"]),
                     "fingerprint": fingerprint,
-                    "payload": {**review.model_dump(mode="json"), "fingerprint": fingerprint},
+                    "payload": payload,
                 },
             )
+        if admitted_reviews == 0:
+            review_sources = [
+                e
+                for e in evidence
+                if e.get("category") == "review"
+                and e.get("origin") in {"web_fetch", "search_content"}
+            ]
+            if review_sources:
+                try:
+                    rev_bundle = NormalizedBundle.model_validate(
+                        await self.c.call(
+                            "normalizer",
+                            NORMALIZER,
+                            {"plan": plans[0].payload, "untrusted_evidence": review_sources},
+                            NormalizedBundle,
+                            version="normalizer-" + PROMPT_VERSION,
+                        )
+                    )
+                    for review in rev_bundle.reviews:
+                        source = valid.get(str(review.evidence_id))
+                        if source is None:
+                            continue
+                        payload = admit_review(review, source, plans[0].payload["competitor_names"])
+                        if payload is None:
+                            continue
+                        fingerprint = payload["fingerprint"]
+                        await self.c.store.put(
+                            ReviewSample,
+                            {
+                                "id": uuid5(self.c.store.run_id, "review:" + fingerprint),
+                                "evidence_id": review.evidence_id,
+                                "source_id": UUID(source["source_id"]),
+                                "fingerprint": fingerprint,
+                                "payload": payload,
+                            },
+                        )
+                except ProviderError:
+                    pass
         return {"profile_ids": profiles}

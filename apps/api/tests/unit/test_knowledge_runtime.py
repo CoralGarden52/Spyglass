@@ -360,6 +360,8 @@ async def test_analyst_gets_historical_background_without_mixing_current_evidenc
     call = model.generate.await_args.args[0]
     prior = call.context["prior_knowledge"]
     assert prior["chunks"] == ([] if failure else [historical])
+    semantic = call.context["semantic_evidence_hits"]
+    assert semantic == ([] if failure else [{**historical, "source_ref": {"run_id": str(run_id)}}])
     assert "历史知识库" in prior["description"] and "不是本次证据" in prior["description"]
     assert call.context["skill_input"]["evidence_ids"] == [str(current_id)]
     assert [item["id"] for item in call.context["untrusted_evidence"]] == [str(current_id)]

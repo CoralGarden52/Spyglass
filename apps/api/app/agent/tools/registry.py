@@ -11,7 +11,7 @@ import httpx
 from pydantic import BaseModel, Field, ValidationError
 
 from app.agent.skills.contracts import Contract
-from app.agent.tools.fetch import SafeFetcher, validate_url
+from app.agent.tools.fetch import SafeFetcher, validate_search_url, validate_url  # noqa: F401
 from app.core.config import Settings
 from app.domain.search import SearchResultMetadata
 from app.infrastructure.providers.chat import ProviderError, bounded_body
@@ -140,7 +140,7 @@ class ToolRegistry:
         result = []
         for hit in hits:
             try:
-                validated, _ = await validate_url(hit.url)
+                validated = validate_search_url(hit.url)
             except ValueError:
                 continue
             result.append(

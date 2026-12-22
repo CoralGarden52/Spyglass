@@ -51,7 +51,8 @@ def test_missing_reference_is_repaired_without_repeating_searches(api_client: Te
         assert result["status"] == "completed"
         assert model.calls["collector"] == 1
         assert model.calls["product_capability"] == 2
-        assert tools.search_count == 9
+        # Standard mode includes product, pricing, review and market slots for Alpha.
+        assert tools.search_count == 12
         assert result["repair_changed"] is True
         from app.infrastructure.database.knowledge import QualityReview
 

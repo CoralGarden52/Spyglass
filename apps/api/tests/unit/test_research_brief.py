@@ -107,13 +107,13 @@ def test_confirmed_scope_controls_all_products_context_and_search_recency(freshn
         brief=selected,
     )
     assert {task.competitor_name for task in tasks} == set(selected.competitor_names)
-    assert len(tasks) == 27
+    assert len(tasks) == 36
     for task in tasks:
         assert "AI 代码编辑器" not in task.query
         assert "北美" in task.query and "开发者" in task.query
         assert len(task.query) <= 128
         assert "2099" not in task.query
-        if task.category == "review" and after:
+        if task.category in {"review", "market"} and after:
             assert f"after:{after}" in task.query
         else:
             assert "after:" not in task.query

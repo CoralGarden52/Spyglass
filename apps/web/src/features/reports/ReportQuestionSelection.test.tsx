@@ -232,7 +232,7 @@ test('an independent readonly report without threadId offers no quote action', (
       content: [{ type: 'paragraph', content: [{ type: 'text', text: excerpt }] }],
     },
     references: [],
-    content: { title: '测试报告', sections: [] },
+    content: { title: '测试报告', sections: [], sentiment_summary: {} },
   } as unknown as ReportData;
   render(
     <MemoryRouter>

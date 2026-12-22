@@ -192,3 +192,131 @@ async def test_redirect_checks_robots_of_destination(monkeypatch: pytest.MonkeyP
             await fetch.SafeFetcher(client).fetch("https://start.example/public")
     assert ("target.example", "/robots.txt") in calls
     assert ("target.example", "/secret") not in calls
+
+
+async def test_node_context_call_repairs_schema_error_once() -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from pydantic import BaseModel, ConfigDict
+
+    from app.agent.runtime.context import NodeContext
+    from app.agent.runtime.contracts import ModelReply
+    from app.agent.tools.registry import ToolRegistry
+    from app.core.config import Settings
+
+    class StrictOut(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        answer: str
+
+    seen_contexts = []
+
+    async def generate(call: ModelInput) -> ModelReply:
+        seen_contexts.append(call.context)
+        if len(seen_contexts) == 1:
+            return ModelReply(
+                data={"answer": "ok", "extra_field": "bad"},
+                model="fixture",
+                usage={"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+            )
+        return ModelReply(
+            data={"answer": "ok"},
+            model="fixture",
+            usage={"prompt_tokens": 12, "completion_tokens": 4, "total_tokens": 16},
+        )
+
+    store = SimpleNamespace(
+        run_id=uuid4(),
+        context=SimpleNamespace(tenant_id=uuid4()),
+        events=SimpleNamespace(emit=AsyncMock()),
+        audit=AsyncMock(),
+    )
+    async with httpx.AsyncClient() as client:
+        ctx = NodeContext(
+            store,
+            SimpleNamespace(generate=generate),
+            ToolRegistry(client, Settings(_env_file=None)),
+            {},
+        )
+        result = await ctx.call("analyst", "Test", {"k": "v"}, StrictOut)
+
+    assert result == {"answer": "ok"}
+    assert len(seen_contexts) == 2
+    assert "_schema_repair_feedback" in seen_contexts[1]
+    assert "extra_field" in seen_contexts[1]["_schema_repair_feedback"]
+    assert store.audit.call_args.kwargs["status"] == "completed"
+    assert store.audit.call_args.kwargs["usage_json"] == {
+        "prompt_tokens": 22,
+        "completion_tokens": 9,
+        "total_tokens": 31,
+    }
+
+
+async def test_node_context_call_does_not_retry_timeout() -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from pydantic import BaseModel
+
+    from app.agent.runtime.context import NodeContext
+    from app.agent.runtime.contracts import ModelReply
+    from app.agent.tools.registry import ToolRegistry
+    from app.core.config import Settings
+
+    class Out(BaseModel):
+        answer: str
+
+    calls = 0
+
+    async def generate(call: ModelInput) -> ModelReply:
+        nonlocal calls
+        calls += 1
+        raise ProviderError("model_timeout")
+
+    store = SimpleNamespace(
+        run_id=uuid4(),
+        context=SimpleNamespace(tenant_id=uuid4()),
+        events=SimpleNamespace(emit=AsyncMock()),
+        audit=AsyncMock(),
+    )
+    async with httpx.AsyncClient() as client:
+        ctx = NodeContext(
+            store,
+            SimpleNamespace(generate=generate),
+            ToolRegistry(client, Settings(_env_file=None)),
+            {},
+        )
+        with pytest.raises(ProviderError, match="^model_timeout$"):
+            await ctx.call("analyst", "Test", {}, Out)
+    assert calls == 1
+
+
+def test_extract_readable_text_strips_boilerplate_and_keeps_fallback() -> None:
+    from app.agent.tools.fetch import extract_readable_text
+
+    html = """
+    <html>
+      <body>
+        <header>Top Menu <nav><a href="/">Home</a><a href="/pricing">Pricing</a></nav></header>
+        <aside>Sidebar Ad</aside>
+        <div role="navigation">Breadcrumb</div>
+        <div aria-hidden="true">Hidden Modal</div>
+        <main>
+          <h1>Pro Plan</h1>
+          <p>USD 20 per seat / month</p>
+        </main>
+        <footer>Copyright 2026</footer>
+      </body>
+    </html>
+    """
+    text = extract_readable_text(html)
+    assert "Pro Plan" in text
+    assert "USD 20 per seat / month" in text
+    assert "Top Menu" not in text
+    assert "Sidebar Ad" not in text
+    assert "Breadcrumb" not in text
+    assert "Hidden Modal" not in text
+    assert "Copyright 2026" not in text
+
+    header_only = "<html><body><header>Only Header Content</header></body></html>"
+    assert extract_readable_text(header_only) == "Only Header Content"

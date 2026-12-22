@@ -33,17 +33,28 @@ class AnalysisNodes:
             and saved.status in {"complete", "partial"}
         ):
             return str(saved.id)
-        # Analyst-directed repairs only recompute the affected Skill and dependants.
-        targeted = {i.get("skill_id") for i in issues if i.get("target") == "analyst"}
+        # Analyst- or collector-directed repairs only recompute affected base Skills and dependants.
+        base_skills = {
+            "product_capability",
+            "pricing_analysis",
+            "user_sentiment",
+            "market_landscape",
+        }
+        next_target = previous.get("next_target")
+        targeted = {
+            i.get("skill_id")
+            for i in issues
+            if i.get("skill_id") and (next_target == "collector" or i.get("target") == "analyst")
+        }
         if (
-            previous.get("next_target") == "analyst"
+            next_target in {"analyst", "collector"}
             and targeted
             and skill_id not in targeted
-            and skill_id in existing
-            and skill_id
-            in {"product_capability", "pricing_analysis", "user_sentiment", "market_landscape"}
+            and saved is not None
+            and (next_target == "analyst" or getattr(saved, "status", None) == "complete")
+            and skill_id in base_skills
         ):
-            return str(existing[skill_id].id)
+            return str(saved.id)
         scenario = next(d for d in self.c.definitions.values() if d["kind"] == "scenario")
         try:
             if "analyst" not in skill["manifest"]["applies_to"]:
@@ -70,23 +81,36 @@ class AnalysisNodes:
                 else EvidenceInput(**common)
             ).model_dump(mode="json")
             prior_knowledge = []
+            semantic_hits = []
             try:
                 async with asyncio.timeout(5):
                     query = " ".join([skill["manifest"]["name"], *names, common["user_request"]])[
                         :400
                     ]
+                    retrieved = await self.c.tool("knowledge_retrieval", {"query": query}, skill_id)
                     prior_knowledge = [
                         chunk
-                        for chunk in await self.c.tool(
-                            "knowledge_retrieval", {"query": query}, skill_id
-                        )
+                        for chunk in retrieved
                         if chunk["source_ref"].get("run_id") != str(run.id)
+                    ]
+                    semantic_hits = [
+                        chunk
+                        for chunk in retrieved
+                        if chunk["source_ref"].get("run_id") == str(run.id)
                     ]
             except Exception as exc:
                 logger.warning("knowledge_analyst_retrieval_failed error=%s", type(exc).__name__)
             samples = (await self.c.store.rows(ReviewSample))[
                 : int(skill["config"].get("review_sample_limit", 100))
             ]
+            if skill_id == "user_sentiment" and not samples:
+                return str(
+                    await self.c.store.artifact(
+                        skill,
+                        empty_analysis(skill["output_schema"], "no_admitted_user_reviews"),
+                        state.get("review_count", 0),
+                    )
+                )
             output = await self.c.call(
                 "analyst",
                 scenario["instructions"] + "\n" + skill["instructions"] + "\n" + ANALYST,
@@ -106,6 +130,7 @@ class AnalysisNodes:
                         ),
                         "chunks": prior_knowledge,
                     },
+                    "semantic_evidence_hits": semantic_hits,
                     "review_samples": [r.payload for r in samples]
                     if skill_id == "user_sentiment"
                     else [],
@@ -117,30 +142,72 @@ class AnalysisNodes:
                 skill["output_schema"],
                 f"{skill_id}:{skill['version']}:{PROMPT_VERSION}",
             )
+            if names:
+                for list_key in (
+                    "plans",
+                    "features",
+                    "positioning",
+                    "strengths",
+                    "weaknesses",
+                    "opportunities",
+                    "threats",
+                    "participants",
+                    "positioning_differences",
+                    "revenue_paths",
+                    "channels_and_costs",
+                    "recommendations",
+                ):
+                    items = output.get(list_key)
+                    if not isinstance(items, list):
+                        continue
+                    for item in items:
+                        if not isinstance(item, dict):
+                            continue
+                        if list_key == "plans" and isinstance(item.get("currency"), str):
+                            item["currency"] = item["currency"].strip().upper()
+                        if item.get("competitor_name") in set(names):
+                            continue
+                        if len(names) == 1:
+                            item["competitor_name"] = names[0]
+                        else:
+                            haystack = " ".join(
+                                [str(item.get("plan_name", "")), str(item.get("statement", ""))]
+                            ).casefold()
+                            matched = [n for n in names if n.casefold() in haystack]
+                            if len(matched) == 1:
+                                item["competitor_name"] = matched[0]
             if skill_id == "user_sentiment":
                 by_fingerprint = {r.fingerprint: r for r in samples}
                 by_evidence: dict[str, list[ReviewSample]] = {}
                 for candidate in samples:
                     by_evidence.setdefault(str(candidate.evidence_id), []).append(candidate)
                 accepted = {}
+                skipped_reviews = 0
                 for observation in output["reviews"]:
                     sample: ReviewSample | None = by_fingerprint.get(observation["fingerprint"])
                     if sample is None:
                         candidates = by_evidence.get(observation["evidence_id"], [])
                         sample = candidates[0] if len(candidates) == 1 else None
-                    if (
-                        sample is None
-                        or observation["evidence_id"] != str(sample.evidence_id)
-                        or any(
-                            a["evidence_id"] != str(sample.evidence_id)
-                            or a["opinion_span"] not in sample.payload["quote"]
-                            for a in observation["aspects"]
+                    if sample is None or observation["evidence_id"] != str(sample.evidence_id):
+                        skipped_reviews += 1
+                        continue
+                    normalized_quote = " ".join(sample.payload["quote"].split())
+                    valid_aspects = [
+                        aspect
+                        for aspect in observation["aspects"]
+                        if aspect["evidence_id"] == str(sample.evidence_id)
+                        and (
+                            aspect["opinion_span"] in sample.payload["quote"]
+                            or " ".join(aspect["opinion_span"].split()) in normalized_quote
                         )
-                    ):
-                        raise ProviderError("schema_error:unverified_review")
+                    ]
+                    if observation["aspects"] and not valid_aspects:
+                        # Keep valid overall sentiment even if an aspect snippet was paraphrased.
+                        valid_aspects = []
                     # Model-provided fingerprints and platform labels cannot inflate denominators.
                     observation = {
                         **observation,
+                        "aspects": valid_aspects,
                         "fingerprint": sample.fingerprint,
                         "source_platform": sample.payload["source_platform"],
                     }

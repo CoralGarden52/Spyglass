@@ -242,7 +242,7 @@ async def test_invalid_analysis_schema_is_repaired_before_searching_for_absent_f
 async def test_failed_evidence_audit_cannot_enter_an_empty_collector():
     from tests.unit.test_report_template import reporting_fixture
 
-    nodes, context, _, _ = reporting_fixture("quick")
+    nodes, context, _, _ = reporting_fixture("standard")
     written = await nodes.writer({})
 
     async def call(role, instructions, payload, schema, **kwargs):
@@ -266,3 +266,183 @@ async def test_failed_evidence_audit_cannot_enter_an_empty_collector():
     assert result["review_result"]["passed"] is False
     assert result["review_result"]["next_target"] != "collector"
     assert all(issue["target"] != "collector" for issue in result["review_result"]["issues"])
+
+
+async def test_non_fatal_sparse_review_and_minor_product_gaps_stay_warnings(routing_context):
+    from app.agent.runtime.contracts import ReportClaim
+
+    context = routing_context
+    evidence_id = context.evidence[0]["id"]
+    context.evidence.append(
+        {
+            "id": str(uuid4()),
+            "category": "review",
+            "excerpt": "Alpha general review article summary.",
+            "locator": {"competitor_name": "Alpha"},
+        }
+    )
+    report = ReportDraft(
+        title="4-competitor comparison",
+        status="partial",
+        sentiment_summary={"sample_count": 3},
+        limitations=[],
+        sections=[
+            ReportSection(
+                skill_id="product_capability",
+                heading="Product",
+                status="partial",
+                claims=[
+                    ReportClaim(
+                        id=uuid4(),
+                        statement="Alpha supports agent workflows.",
+                        evidence_ids=[evidence_id],
+                        status="supported",
+                    )
+                ],
+                limitations=[],
+                analysis={},
+            ),
+            ReportSection(
+                skill_id="user_sentiment",
+                heading="Sentiment",
+                status="partial",
+                claims=[],
+                limitations=[],
+                analysis={},
+            ),
+        ],
+    )
+    context.checks = [
+        {
+            "gap": {
+                "competitor_name": "Alpha",
+                "category": "review",
+                "missing_information": "individual user review samples",
+            },
+            "skill_id": "user_sentiment",
+            "availability": "missing",
+            "support": [],
+            "issue_indexes": [],
+        },
+        {
+            "gap": {
+                "competitor_name": "Alpha",
+                "category": "product",
+                "missing_information": "multimodal image input sub-feature",
+            },
+            "skill_id": "product_capability",
+            "availability": "missing",
+            "support": [],
+            "issue_indexes": [],
+        },
+    ]
+    result = await route_evidence_issues(
+        context,
+        report,
+        ["Alpha", "Beta", "Gamma", "Delta"],
+        context.evidence,
+        [],
+        [],
+        "standard",
+    )
+    assert len(result) == 2
+    assert all(item.severity == "warning" for item in result)
+
+
+async def test_blocking_gaps_get_budget_priority_and_exhausted_additions_stay_warnings(
+    routing_context,
+):
+    context = routing_context
+    context.checks = [
+        {
+            "gap": {
+                "competitor_name": "Alpha",
+                "category": "product",
+                "missing_information": "minor sub-feature",
+            },
+            "skill_id": "pricing_analysis",
+            "availability": "missing",
+            "support": [],
+            "issue_indexes": [],
+            "severity": "warning",
+        },
+        *[
+            {
+                "gap": {
+                    "competitor_name": "Alpha",
+                    "category": "pricing",
+                    "missing_information": topic,
+                },
+                "skill_id": "pricing_analysis",
+                "availability": "missing",
+                "support": [],
+                "issue_indexes": [],
+                "severity": "error",
+            }
+            for topic in ["tier 1 price", "tier 2 price", "enterprise SLA", "overage rate"]
+        ],
+    ]
+    result = await route(context, issues=[])
+    assert sum(row.target == "collector" for row in result) == 3
+    collector_topics = {
+        row.search_gap.missing_information for row in result if row.target == "collector"
+    }
+    assert "minor sub-feature" not in collector_topics
+    # Overflowing newly added gap & warning gap never become blocking errors.
+    non_collector = [row for row in result if row.target != "collector"]
+    assert len(non_collector) == 2
+    assert all(row.severity == "warning" for row in non_collector)
+
+
+async def test_reviewer_reserves_one_collector_repair_when_prior_repairs_used_non_collector():
+    from tests.unit.test_report_template import reporting_fixture
+
+    nodes, context, _, _ = reporting_fixture("standard")
+    nodes.max_repairs = 1
+    written = await nodes.writer({})
+
+    async def call(role, instructions, payload, schema, **kwargs):
+        if schema.__name__ == "EvidenceRouting":
+            return {
+                "checks": [
+                    {
+                        "gap": {
+                            "competitor_name": "Alpha",
+                            "category": "pricing",
+                            "missing_information": "official pricing tiers",
+                        },
+                        "skill_id": "pricing_analysis",
+                        "availability": "missing",
+                        "support": [],
+                        "issue_indexes": [],
+                        "severity": "error",
+                    }
+                ]
+            }
+        return {"passed": True, "issues": []}
+
+    context.call.side_effect = call
+    # count=2 == max_repairs + 1; no prior search-gap call -> reserves collector turn.
+    reserved = await nodes.reviewer({**written, "review_count": 1})
+    assert reserved["review_result"]["next_target"] == "collector"
+    assert reserved["review_result"]["status"] == "repair"
+
+    # Once a search-gap call has already executed, exceeding max_repairs stops in needs_review.
+    prior_gap = SimpleNamespace(
+        tool_name="deepseek_search",
+        idempotency_key="search-gap:already-ran",
+        args_redacted_json={"query": "Alpha pricing"},
+        status="succeeded",
+    )
+    original_rows = context.store.rows
+
+    async def rows_with_gap(model):
+        from app.infrastructure.database.events import ToolCall
+
+        if model is ToolCall:
+            return [prior_gap]
+        return await original_rows(model)
+
+    context.store.rows = rows_with_gap
+    exhausted = await nodes.reviewer({**written, "review_count": 1})
+    assert exhausted["review_result"]["status"] == "needs_review"

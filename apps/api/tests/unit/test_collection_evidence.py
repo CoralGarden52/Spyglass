@@ -112,7 +112,7 @@ async def collection_context(client, *, mode="quick", store=None):
         ("", 1.5, True, True),
         ("Partial body", 2.4, True, True),
         ("Truncated body " * 30 + "...", 2.4, True, True),
-        ("Complete body. " * 40, 2.4, False, True),
+        ("Complete body. " * 120, 2.4, False, True),
         ("", 1.49, False, False),
         ("", None, False, False),
     ],
@@ -134,7 +134,7 @@ async def test_collection_fetches_only_high_relevance_incomplete_hits(
                 json={
                     "results": [
                         {
-                            "title": "Controlled fixture",
+                            "title": "Alpha controlled fixture",
                             "url": "https://controlled.example/source",
                             "summary": "Search summary",
                             "content": content,
@@ -316,7 +316,7 @@ async def test_interrupted_first_fetch_keeps_other_search_hits_for_resume(monkey
                 json={
                     "results": [
                         {
-                            "title": "Interrupted fixture",
+                            "title": "Alpha interrupted fixture",
                             "url": f"https://controlled.example/{name}",
                             "summary": f"Saved {name} summary",
                             "rerank_score": 2.4,
@@ -373,3 +373,123 @@ async def test_empty_native_summary_remains_rejected_for_every_origin(origin):
     row = (await store.rows(Evidence))[0]
     assert row.validity_status == "rejected"
     assert row.locator_json["rejection_reason"] == "missing_summary"
+
+
+async def test_official_price_pages_are_fetched_even_when_search_content_looks_complete(
+    monkeypatch,
+):
+    public_dns(monkeypatch)
+    requests = []
+    complete_content = "Official Alpha plans: $20 per seat monthly. " * 40
+
+    async def handler(request):
+        requests.append(request)
+        if request.method == "POST":
+            query = json.loads(request.content)["query"]
+            pricing = "pricing" in query
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "title": "Alpha Pricing" if pricing else "Alpha Product",
+                            "url": "https://alpha.com/pricing"
+                            if pricing
+                            else "https://docs.example.com/product",
+                            "summary": "Official Alpha pricing details"
+                            if pricing
+                            else "Alpha product details",
+                            "content": complete_content,
+                            "rerank_score": 2.4,
+                            "authority": 4,
+                        }
+                    ]
+                },
+            )
+        text = (
+            "User-agent: *\nAllow: /"
+            if request.url.path == "/robots.txt"
+            else "Fetched official price details. " * 100
+        )
+        return httpx.Response(200, text=text, headers={"content-type": "text/plain"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        context = await collection_context(client)
+        await CollectionNodes(context).collector({})
+        evidence = await context.store.evidence()
+    assert sum(request.url.path == "/pricing" for request in requests) == 1
+    assert sum(request.url.path == "/robots.txt" for request in requests) == 1
+    assert any(row["origin"] == "web_fetch" and row["category"] == "pricing" for row in evidence)
+
+
+async def test_high_scored_unrelated_page_is_audited_but_not_analyzed_or_fetched(monkeypatch):
+    public_dns(monkeypatch)
+    requests = []
+
+    async def handler(request):
+        requests.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "results": [
+                    {
+                        "title": "Football championship",
+                        "url": "https://sports.example/game",
+                        "summary": "Football match results",
+                        "rerank_score": 2.8,
+                        "authority": 4,
+                    },
+                    {
+                        "title": "Alpha pricing and capabilities",
+                        "url": "https://docs.example/alpha",
+                        "summary": "Alpha uses per-seat billing",
+                        "content": "Alpha facts. " * 120,
+                        "rerank_score": 2.4,
+                        "authority": 3,
+                    },
+                ]
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        context = await collection_context(client)
+        await CollectionNodes(context).collector({})
+        await CollectionNodes(context).collector({})
+    rejected = [
+        row for row in await context.store.rows(Evidence) if row.validity_status == "rejected"
+    ]
+    assert len(rejected) == 3
+    assert all(row.locator_json["rejection_reason"] == "product_not_mentioned" for row in rejected)
+    assert all("Alpha" in row["excerpt"] for row in await context.store.evidence())
+    assert all(request.method == "POST" for request in requests)
+    assert len(requests) == 3
+
+
+async def test_fetch_follows_robots_redirect_and_decodes_gb18030(monkeypatch):
+    from app.agent.tools.fetch import SafeFetcher
+
+    public_dns(monkeypatch)
+    html_text = (
+        "<html><meta charset='gbk'><body><main>"
+        "中文定价页测试：专业版 199 元/月。</main></body></html>"
+    )
+    html_bytes = html_text.encode("gb18030")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        host = request.headers.get("host", request.url.host)
+        if request.url.path == "/robots.txt" and host == "example.com":
+            return httpx.Response(302, headers={"location": "https://www.example.com/robots.txt"})
+        if request.url.path == "/robots.txt" and host == "www.example.com":
+            return httpx.Response(200, text="User-agent: *\nAllow: /\n")
+        if request.url.path == "/pricing":
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/html"},
+                content=html_bytes,
+            )
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        page = await SafeFetcher(client).fetch("https://example.com/pricing")
+
+    assert "中文定价页测试：专业版 199 元/月" in page["text"]

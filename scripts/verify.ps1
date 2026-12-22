@@ -7,8 +7,8 @@ function Invoke-Check {
     if ($LASTEXITCODE -ne 0) { throw "Verification failed: $Tool $ToolArgs" }
 }
 
-Invoke-Check 'uv' @('run', 'ruff', 'format', '--check', 'apps/api', 'scripts')
-Invoke-Check 'uv' @('run', 'ruff', 'check', 'apps/api', 'scripts')
+Invoke-Check 'uv' @('run', 'ruff', 'format', '--check', 'apps/api', 'scripts', 'evaluation')
+Invoke-Check 'uv' @('run', 'ruff', 'check', 'apps/api', 'scripts', 'evaluation')
 Invoke-Check 'uv' @('run', 'mypy')
 Invoke-Check 'uv' @('run', 'pytest', '-q')
 Invoke-Check 'uv' @('run', 'alembic', '-c', 'apps/api/alembic.ini', 'check')

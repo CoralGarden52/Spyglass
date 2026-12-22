@@ -27,7 +27,7 @@ def test_queries_keep_the_confirmed_domain_as_context_without_adding_it_to_searc
     tasks = coverage_searches(
         scope.competitor_names, None, "deep", "ai_llm", date(2026, 11, 29), brief=scope
     )
-    assert len(tasks) == 30
+    assert len(tasks) == 40
     assert all(scope.domain not in task.query and "AI software" not in task.query for task in tasks)
     assert {task.competitor_name for task in tasks} == {"Alpha", "Beta"}
     assert scope.domain == "企业协作与办公套件"

@@ -1,6 +1,7 @@
 """Controlled synthetic contracts for disposable DB tests; never imported by production."""
 
 import asyncio
+import re
 from collections import Counter
 from typing import Any
 from uuid import UUID
@@ -150,14 +151,15 @@ class ControlledTools(ToolRegistry):
         if name == "web_fetch":
             return []
         self.search_count += 1
+        product = "Beta" if re.search(r"\bBeta\b", arguments["query"]) else "Alpha"
         rows = [
             {
-                "url": f"https://alpha.example/source/{self.search_count}",
+                "url": f"https://{product.lower()}.example/source/{self.search_count}",
                 "title": "CONTROLLED SYNTHETIC FIXTURE",
                 "excerpt": (
                     "Alpha supports basic and advanced features. Price USD 10 per month. "
                     f"{QUOTE} {SECOND_QUOTE} Source revision {self.search_count}."
-                ),
+                ).replace("Alpha", product),
                 "origin": "search_snippet",
                 "published_at": None,
             }
@@ -172,6 +174,7 @@ class ControlledTools(ToolRegistry):
                 url=row["url"],
                 snippet="Synthetic short UI snippet",
                 summary=row["excerpt"],
+                content=row["excerpt"],
                 rerank_score=2.4,
                 authority=4,
                 date="2026-10-19T00:00:00Z",
@@ -217,7 +220,15 @@ class ControlledModel:
                 )
             return ModelReply(data={"checks": checks}, model="controlled-test-provider", usage=None)
         role = call.role
-        key = call.context.get("skill_id", role)
+        schema_title = call.output_schema.get("title")
+        if role == "analyst":
+            key = call.context.get("skill_id", role)
+        elif schema_title == "SectionNarrativeOutline":
+            key = "section_writer"
+        elif schema_title == "AssessmentOutline":
+            key = "assessor"
+        else:
+            key = role
         self.calls[key] += 1
         data: dict[str, Any]
         if call.output_schema.get("title") == "IntakeDraft":
@@ -272,7 +283,16 @@ class ControlledModel:
             }
         elif role == "normalizer":
             evidence = call.context["untrusted_evidence"]
-            review = next((e for e in evidence if e["category"] == "review"), None)
+            review = next(
+                (
+                    e
+                    for e in evidence
+                    if e["category"] == "review"
+                    and e["origin"] == "search_content"
+                    and QUOTE in e["excerpt"]
+                ),
+                None,
+            )
             data = {
                 "profiles": [{"name": "Alpha", "evidence_ids": []}],
                 "reviews": [
@@ -281,6 +301,7 @@ class ControlledModel:
                         "evidence_id": review["id"],
                         "quote": QUOTE,
                         "source_platform": "controlled fixture",
+                        "source_kind": "user_post",
                     }
                 ]
                 if review
@@ -359,6 +380,15 @@ class ControlledModel:
             else:
                 data.update(opportunities=[claim], risks=[], recommendations=[])
         elif role == "writer":
+            if call.output_schema.get("title") == "SectionNarrativeOutline":
+                return ModelReply(
+                    data={
+                        "skill_id": call.context["skill_id"],
+                        "narrative": call.context.get("existing_narrative") or [],
+                    },
+                    model="controlled-test-provider",
+                    usage=None,
+                )
             evidence = call.context["untrusted_evidence"]
             detail = next(
                 (row for row in evidence if row["category"] == "pricing"),

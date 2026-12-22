@@ -1,8 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Link, useParams, useSearchParams } from 'react-router';
+import { Link, useOutletContext, useParams, useSearchParams } from 'react-router';
 import {
   ArrowLeft,
+  ArrowUp,
   ArrowUpRight,
   ChevronRight,
   FileText,
@@ -15,6 +16,7 @@ import {
   LayoutGrid,
   BookOpen,
   ShieldCheck,
+  Menu,
 } from 'lucide-react';
 import { listReports } from '../services/workspace';
 import { getReport } from '../services/reports';
@@ -325,7 +327,39 @@ function SelectedReport({ item }: { item: components['schemas']['WorkspaceReport
   );
 }
 
+function ReportBackToTop() {
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    const update = () => setVisible(window.scrollY > 320);
+    update();
+    window.addEventListener('scroll', update, { passive: true });
+    return () => window.removeEventListener('scroll', update);
+  }, []);
+  return (
+    <button
+      type="button"
+      className="report-back-to-top"
+      aria-label="回到顶部"
+      title="回到顶部"
+      aria-hidden={!visible}
+      disabled={!visible}
+      data-visible={visible}
+      onClick={() =>
+        window.scrollTo({
+          top: 0,
+          behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches
+            ? 'instant'
+            : 'smooth',
+        })
+      }
+    >
+      <ArrowUp size={20} aria-hidden="true" />
+    </button>
+  );
+}
+
 export function ReportDetail() {
+  const { openNavigation } = useOutletContext<{ openNavigation: () => void }>();
   const { id = '' } = useParams();
   const [params, setParams] = useSearchParams();
   const rawVersion = Number(params.get('version'));
@@ -347,10 +381,15 @@ export function ReportDetail() {
   const isEditing = editing && canEdit;
   return (
     <main className="business-page center-page report-detail-page">
-      <Link className="text-button report-back" to="/reports">
-        <ArrowLeft size={16} />
-        返回报告中心
-      </Link>
+      <div className="report-reading-navigation">
+        <button className="icon-button" aria-label="打开导航" onClick={openNavigation}>
+          <Menu size={18} />
+        </button>
+        <Link className="text-button report-back" to="/reports">
+          <ArrowLeft size={16} />
+          返回报告中心
+        </Link>
+      </div>
       <CenterHeading title="报告详情">
         {!isEditing && (
           <RefreshButton pending={query.isFetching} refresh={() => void query.refetch()} />
@@ -437,6 +476,7 @@ export function ReportDetail() {
             </details>
           </>
         ))}
+      {report && <ReportBackToTop />}
     </main>
   );
 }

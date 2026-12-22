@@ -1,6 +1,7 @@
 """Native vector charts from report fields, with no SVG parser or remote assets."""
 
 import re
+from collections.abc import Sequence
 from math import cos, isfinite, pi, sin
 from typing import Literal
 
@@ -28,7 +29,7 @@ def label(
     )
 
 
-def bars_chart(bars: list[tuple[str, float | None]], unit: str) -> Drawing:
+def bars_chart(bars: Sequence[tuple[str, float | None]], unit: str) -> Drawing:
     drawing = Drawing(505, len(bars) * 30 + 35)
     maximum = max((v for _, v in bars if v is not None), default=0)
     label(drawing, 0, drawing.height - 10, unit)
@@ -156,14 +157,22 @@ def report_chart_flowables(report: ReportDraft, body: ParagraphStyle) -> list[Fl
         if type(count) is not int or count < 0:
             break
         counts.append(count)
-    if (
-        len(counts) == len(labels)
-        and sum(counts) == summary.get("sample_count")
-        and sum(counts) > 0
-    ):
+    sample_count = summary.get("sample_count")
+    unclassified = summary.get("unclassified_count")
+    if len(counts) == len(labels) and sum(counts) > 0 and sum(counts) == sample_count:
         story.append(
             bars_chart(list(zip(labels.values(), counts, strict=True)), "条；混合评价仅计一次")
         )
+    elif (
+        len(counts) == len(labels)
+        and sum(counts) > 0
+        and type(unclassified) is int
+        and unclassified > 0
+        and type(sample_count) is int
+        and sum(counts) + unclassified == sample_count
+    ):
+        chart_rows = [*zip(labels.values(), counts, strict=True), ("未分类", unclassified)]
+        story.append(bars_chart(chart_rows, "条；混合评价仅计一次"))
     else:
         add(EMPTY)
 
@@ -184,12 +193,26 @@ def report_chart_flowables(report: ReportDraft, body: ParagraphStyle) -> list[Fl
             for tick in range(6):
                 label(drawing, 40 + tick * 78, 14, str(tick), "middle")
                 label(drawing, 28, 28 + tick * 40, str(tick), "end")
+            slot_counts: dict[tuple[float, float], int] = {}
+            for _, a, b, _ in points:
+                if a is not None and b is not None:
+                    slot_counts[(a, b)] = slot_counts.get((a, b), 0) + 1
+            slot_seen: dict[tuple[float, float], int] = {}
             for name, a, b, i in points:
                 if a is None or b is None:
                     continue
-                px, py = 40 + a * 78, 30 + b * 40
+                total = slot_counts.get((a, b), 1)
+                slot_idx = slot_seen.get((a, b), 0)
+                slot_seen[(a, b)] = slot_idx + 1
+                dot_shift = (slot_idx - (total - 1) / 2) * 9 if total > 1 else 0
+                px, py = 40 + a * 78 + dot_shift, 30 + b * 40
+                label_y = (
+                    py + 10 + (slot_idx // 2) * 12
+                    if slot_idx % 2 == 0
+                    else py - 14 - (slot_idx // 2) * 12
+                )
                 drawing.add(Circle(px, py, 4, fillColor=colors.HexColor(COLORS[i % 6])))
-                label(drawing, px, py + 10, name[:20], "end" if a > 3 else "start")
+                label(drawing, px, label_y, name[:20], "end" if a > 3 else "start")
             story.append(drawing)
             return story
     add(EMPTY + "：缺少两个共同评分维度，已省略散点。")
